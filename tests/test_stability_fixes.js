@@ -5,6 +5,8 @@ const srcDir = path.join(root, "src");
 
 function load(names, extra = {}) {
   const data = new Map(), toasts = [], calls = [];
+  const mockSave = (p, v) => data.set(p, String(v));
+  const mockPhase = () => {};
   const ctx = Object.assign({
     data, toasts, calls, job: "/job", PANEL: null, started: Date.now(),
     C: { root: "/root", home: "/termux" },
@@ -16,12 +18,13 @@ function load(names, extra = {}) {
     files: {
       isFile: p => data.has(p), exists: p => data.has(p),
       read: p => data.get(p), write: (p, v) => data.set(p, String(v)),
+      append: (p, v) => data.set(p, (data.get(p) || "") + String(v)),
       remove: p => data.delete(p), isDir: () => true, listDir: () => [],
       ensureDir: () => {}, getName: p => p.split("/").pop(), removeDir: () => true,
     },
-    save: (p, v) => data.set(p, String(v)),
+    save: mockSave,
     readJson: (p, d) => data.has(p) ? JSON.parse(data.get(p)) : d,
-    checkpoint: () => {}, phase: () => {}, setBadge: () => {},
+    checkpoint: () => {}, phase: mockPhase, setBadge: () => {},
     toast: s => toasts.push(String(s)), log: () => {},
     fail: s => { throw Error(s); }, sleep: () => {},
     dialogs: { rawInput: () => null, confirm: () => true, alert: () => {} },
@@ -29,6 +32,9 @@ function load(names, extra = {}) {
   }, extra);
   vm.createContext(ctx);
   for (const n of names) vm.runInContext(fs.readFileSync(path.join(srcDir, n + ".js"), "utf8"), ctx);
+  // src/utils.js defines save()/phase() using Android java.io.File; restore VM mocks after loading.
+  if (!extra.save) ctx.save = mockSave;
+  if (!extra.phase) ctx.phase = mockPhase;
   return ctx;
 }
 
