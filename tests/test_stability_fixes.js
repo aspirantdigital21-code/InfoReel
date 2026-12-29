@@ -6,7 +6,7 @@ const srcDir = path.join(root, "src");
 function load(names, extra = {}) {
   const data = new Map(), toasts = [], calls = [];
   const ctx = Object.assign({
-    data, toasts, calls, job: "/job", PANEL: null,
+    data, toasts, calls, job: "/job", PANEL: null, started: Date.now(),
     C: { root: "/root", home: "/termux" },
     VOICE_CFG: "/root/assets/voice.json",
     IMG_CFG: "/root/assets/image_mode.json",
@@ -145,13 +145,17 @@ check("applyNarrationReferenceTiming guards null end_time and toasts on overflow
   assert.throws(() => c.applyNarrationReferenceTiming(plan), /Paused/);
   assert.match(c.toasts[0], /correction options/);
 
-  const picks2 = [2];
+  const picks2 = [2, 0];
   let captured = null;
   const c2 = load(["utils", "reference"], { sheet: () => picks2.shift() });
   c2.data.set("/job/reference.json", JSON.stringify({ approved: true, selected_duration: 12, reel_start: null, timing_mode: "narration", approved_config: { input: "/v.mp4", start_time: 1, end_time: null } }));
   c2.runHelper = () => ({ fps: 25, total: 10, scenes: [{ start: 0 }] });
   c2.invalidateReferenceImages = () => {};
-  c2.previewReference = cfg => { captured = cfg; return "approved"; };
+  c2.previewReference = cfg => {
+    captured = cfg;
+    c2.data.set("/job/reference.json", JSON.stringify({ approved: true, selected_duration: 10, reel_start: 0, timing_mode: "manual", approved_config: cfg }));
+    return "approved";
+  };
   c2.applyNarrationReferenceTiming(plan);
   assert(captured && captured.end_time > 1 && captured.end_time <= 11.1, "bad end_time: " + JSON.stringify(captured));
 });
