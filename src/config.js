@@ -1,8 +1,8 @@
-// NewsReel 4.0 Studio Pro Edition · AutoJs6 6.8.0 · POCO M6 5G / Android 15
+// InfoReel 4.8 Studio Pro Edition · AutoJs6 6.8.0 · POCO M6 5G / Android 15
 // Tap Pill = ALWAYS start a NEW cinematic reel from current article/post.
 // Hold & release Pill = Studio Menu (Resume, Image Source, Voice Settings, Studio Branding, Edit line, Switch AI, Retry scene, Cleanup, Close).
-// New in 3.8:
-// - Polling Throttle (1100ms in AI image wait loop) for lower RAM/battery & zero thermal lag.
+// Retained features:
+// - Polling Throttle (900ms in AI image wait loop) for lower RAM/battery & zero thermal lag.
 // - Broadened TTS auto-fallback (any network/4xx/5xx error falls back to Edge TTS).
 // - Mood-based BGM + Category Badge fields in LLM plan JSON.
 // - Studio Branding menu (@handle watermark & default category tag).
@@ -78,4 +78,3 @@ var active = PROVIDERS.chatgpt;
 var busy = false, bar = null, speech = null, job = "", started = 0;
 
 function fail(s) { throw Error(s); }
-

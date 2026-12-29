@@ -1,4 +1,4 @@
-"""NewsReel 3.8 Studio Pro Voice Engine:
+"""InfoReel 4.8 Studio Pro Voice Engine:
 - Sarvam AI (Bulbul v3 / v4-flash — built for Indian Hindi speech)
 - ElevenLabs API (multilingual v2 / flash)
 - Microsoft Edge Neural TTS (Madhur / Swara — free & unlimited)
@@ -9,6 +9,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -41,6 +42,20 @@ def load_cfg():
         except Exception:
             pass
     return cfg
+
+
+def sanitize_err(msg, cfg=None):
+    s = str(msg or "")
+    for k, v in (cfg or {}).items():
+        if v and any(t in k.lower() for t in ("key", "token", "secret")):
+            s = s.replace(str(v), "[REDACTED]")
+    s = re.sub(
+        r"(?:Bearer\s+|(?:api[_ -]?key|token|authorization|xi-api-key|subscription-key)\s*[:=]\s*)[^\s,;]+",
+        "[REDACTED]",
+        s,
+        flags=re.I,
+    )
+    return s[:300]
 
 
 def write_status(status_file, msg):
@@ -167,7 +182,7 @@ def edge_words(text_file, out_mp3, voice, rate, tmp):
                     words.append([start, start + chunk["duration"] / 1e7])
 
     asyncio.run(asyncio.wait_for(go(), 40))
-    out_mp3.with_suffix(".words.json").write_text(json.dumps(words), encoding="utf-8")
+    return words
 
 
 def run_edge(text_file, out_mp3, cfg):
@@ -176,9 +191,14 @@ def run_edge(text_file, out_mp3, cfg):
     pct = int(round((sp - 1.0) * 100))
     rate = f"+{pct}%" if pct >= 0 else f"{pct}%"
     tmp = out_mp3.with_suffix(".mp3.tmp")
+    words_path = out_mp3.with_suffix(".words.json")
+    words_path.unlink(missing_ok=True)
+    words = None
     try:
-        edge_words(text_file, out_mp3, voice, rate, tmp)
+        words = edge_words(text_file, out_mp3, voice, rate, tmp)
     except Exception:  # old edge-tts: use the command line, captions use estimated timing
+        words = None
+        words_path.unlink(missing_ok=True)
         subprocess.run(
             [
                 "edge-tts",
@@ -193,8 +213,13 @@ def run_edge(text_file, out_mp3, cfg):
             timeout=45,
         )
     if not tmp.exists() or tmp.stat().st_size < 1000:
+        words_path.unlink(missing_ok=True)
         raise RuntimeError("Empty audio from Edge TTS")
     os.replace(tmp, out_mp3)
+    if words:
+        wtmp = words_path.with_suffix(".words.tmp")
+        wtmp.write_text(json.dumps(words), encoding="utf-8")
+        os.replace(wtmp, words_path)
 
 
 def main():
@@ -225,7 +250,7 @@ def main():
                 return
             except Exception as e:
                 # Broadened fallback: network timeout, 4xx/5xx, key/quota, or any API error
-                write_status(status_file.with_suffix(".err"), str(e)[:300])
+                write_status(status_file.with_suffix(".err"), sanitize_err(e, cfg))
                 run_edge(text_file, out_mp3, cfg)
                 write_status(status_file, "OK:edge_fallback_sarvam")
                 return
@@ -237,7 +262,9 @@ def main():
                 return
             except Exception as e:
                 # Broadened fallback: network timeout, 4xx/5xx, key/quota, or any API error
-                sys.stderr.write(f"[ElevenLabs fallback -> Edge] {e}\n")
+                safe = sanitize_err(e, cfg)
+                write_status(status_file.with_suffix(".err"), safe)
+                sys.stderr.write(f"[ElevenLabs fallback -> Edge] {safe}\n")
                 run_edge(text_file, out_mp3, cfg)
                 write_status(status_file, "OK:edge_fallback_elevenlabs")
                 return
@@ -245,7 +272,7 @@ def main():
         run_edge(text_file, out_mp3, cfg)
         write_status(status_file, "OK:edge")
     except Exception as err:
-        write_status(status_file, "ERROR " + str(err)[:400])
+        write_status(status_file, "ERROR " + sanitize_err(err, cfg))
         sys.exit(1)
 
 

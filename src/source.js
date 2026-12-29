@@ -1,17 +1,31 @@
+function runOcrTxt(imgPath, outBase, timeoutMs) {
+  var txt = outBase + ".txt", stFile = outBase + ".ocr.json";
+  files.remove(txt); files.remove(stFile);
+  invoke("python", [C.home + "/.newsreel/studio.py", "--ocr", imgPath, outBase, stFile, "hin+eng", "6", "txt"]);
+  var st = waitFor(function() {
+    if (!files.isFile(stFile)) return false;
+    return readJson(stFile, false);
+  }, timeoutMs || 60000, "OCR timed out", 600);
+  files.remove(stFile);
+  if (!st || st.status !== "OK" || !files.isFile(txt)) {
+    fail("OCR failed: " + String(st && st.error || "no output"));
+  }
+  return String(files.read(txt)).trim();
+}
 function ocrCurrentScreen(topRatio, bottomRatio) {
   ensureProjection();
-  var shot = safeCaptureScreen();
-  var top = Math.floor(shot.height * topRatio);
-  var bottom = Math.floor(shot.height * bottomRatio);
-  var crop = images.clip(shot, 0, top, shot.width, Math.max(100, bottom - top));
+  var shot = safeCaptureScreen(), crop = null;
   var base = job + "/ocr";
-  if (files.exists(base + ".txt")) files.remove(base + ".txt");
-  images.save(crop, base + ".png");
-  crop.recycle();
-  invoke("tesseract", [base + ".png", base, "-l", "hin+eng", "--tessdata-dir", C.home + "/.newsreel/tessdata", "--psm", "6"]);
-  return waitFor(function() {
-    return files.exists(base + ".txt") ? files.read(base + ".txt").trim() : false;
-  }, 45000, "OCR timed out", 600);
+  try {
+    var top = Math.floor(shot.height * topRatio);
+    var bottom = Math.floor(shot.height * bottomRatio);
+    crop = images.clip(shot, 0, top, shot.width, Math.max(100, bottom - top));
+    images.save(crop, base + ".png");
+  } finally {
+    try { if (crop) crop.recycle(); } catch (e) {}
+    try { if (shot) shot.recycle(); } catch (e) {}
+  }
+  return runOcrTxt(base + ".png", base, 45000);
 }
 function source() {
   var pkg = currentPackage(), ins = /inshorts|newsinshorts/i.test(pkg), seen = {}, chunks = [];
@@ -148,7 +162,9 @@ function capturePhoto() {
       if(pick===0){
         ensureProjection();sleep(350);
         var shot=safeCaptureScreen(),w=shot.getWidth(),h=shot.getHeight();
-        var crop=images.clip(shot,0,Math.floor(h*.06),w,Math.floor(h*.84));
+        var crop=null;
+        try{crop=images.clip(shot,0,Math.floor(h*.06),w,Math.floor(h*.84));}
+        finally{try{shot.recycle();}catch(e){}}
         savePhotoImage(crop);return;
       }
       var path=null,temp=null;
@@ -221,17 +237,13 @@ function analyzePhotoProvider(){
     "If no photo is attached, use missing. If it is a private chat, ID, bank screen or personal document use private and do not copy any personal information. Do not identify people from their faces.");
   return waitFor(function(){
     if(!providerPollReady())return false;
-    var arr=nodes().map(label);
+    var arr=providerNodes(true).map(label);
     for(var i=arr.length-1;i>=0;i--){var r=photoResponse(arr[i],tag);if(r)return r;}
     return photoResponse(arr.join("\n"),tag)||photoResponse(arr.join(" "),tag)||false;
   },120000,"Photo analysis response missing or unreadable",900);
 }
 function analyzePhotoOffline(){
-  var output=job+"/photo_ocr",txt=output+".txt";
-  files.remove(txt);
-  invoke("tesseract",[job+"/photo.png",output,"-l","hin+eng","--tessdata-dir",C.home+"/.newsreel/tessdata","--psm","6"]);
-  waitFor(function(){return files.isFile(txt);},60000,"Offline OCR unavailable",700);
-  sleep(500);return cleanPhotoText(files.read(txt));
+  return cleanPhotoText(runOcrTxt(job+"/photo.png",job+"/photo_ocr",60000));
 }
 function manualPhotoResult(ocr){
   if(!dialogs.confirm("Photo privacy","Use only a public/authorized photo. Do not create a reel from private chats, IDs, bank or personal documents."))fail("Photo privacy not approved");

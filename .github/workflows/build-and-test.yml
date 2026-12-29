@@ -1,0 +1,74 @@
+name: Build and Test
+
+on:
+  push:
+    branches:
+      - main
+      - "fix/**"
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.ref }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg tesseract-ocr fontconfig fonts-dejavu-core fonts-noto-core
+          fc-cache -f || true
+
+      - name: Rebuild main.js
+        run: python build.py
+
+      - name: Commit rebuilt main.js on feature branches
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        run: |
+          if ! git diff --quiet main.js; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add main.js
+            git commit -m "Rebuild main.js from src/ [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          else
+            echo "main.js is already up to date."
+          fi
+
+      - name: Check Termux installer syntax
+        run: bash -n termux/install.sh
+
+      - name: Run full test suite (including 1080x1920 renders)
+        run: python tests/run_all.py
+
+      - name: Upload built main.js artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-js
+          path: main.js

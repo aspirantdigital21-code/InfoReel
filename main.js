@@ -1,8 +1,8 @@
-// NewsReel 4.0 Studio Pro Edition · AutoJs6 6.8.0 · POCO M6 5G / Android 15
+// InfoReel 4.8 Studio Pro Edition · AutoJs6 6.8.0 · POCO M6 5G / Android 15
 // Tap Pill = ALWAYS start a NEW cinematic reel from current article/post.
 // Hold & release Pill = Studio Menu (Resume, Image Source, Voice Settings, Studio Branding, Edit line, Switch AI, Retry scene, Cleanup, Close).
-// New in 3.8:
-// - Polling Throttle (1100ms in AI image wait loop) for lower RAM/battery & zero thermal lag.
+// Retained features:
+// - Polling Throttle (900ms in AI image wait loop) for lower RAM/battery & zero thermal lag.
 // - Broadened TTS auto-fallback (any network/4xx/5xx error falls back to Edge TTS).
 // - Mood-based BGM + Category Badge fields in LLM plan JSON.
 // - Studio Branding menu (@handle watermark & default category tag).
@@ -78,7 +78,6 @@ var active = PROVIDERS.chatgpt;
 var busy = false, bar = null, speech = null, job = "", started = 0;
 
 function fail(s) { throw Error(s); }
-
 // --- Modern Floating Pill UI Helpers ---
 function makePillDrawable(bgHex, strokeHex, strokeDp, radiusDp) {
   var gd = new android.graphics.drawable.GradientDrawable();
@@ -137,14 +136,11 @@ function setBadge(txt) {
   else if (/TIMELINE|TIMING|ANCHOR|LAYOUT/i.test(upper)) { st = "time"; label = "TIMING"; }
   else if (/READ|ARTICLE|OCR|SOURCE/i.test(upper)) { st = "read"; label = upper.indexOf("READ") === 0 ? upper : "READING"; }
   else if (/FIND.*REF|REFERENCE|CANDIDATE|PREVIEW/i.test(upper)) { st = "ref"; label = /PREVIEW/i.test(upper) ? "PREVIEW" : "FIND REF"; }
-  else if (/DOWNLOAD|YT-?DLP|FETCH/i.test(upper)) { st = "dl"; label = "DOWNLOAD"; }
   else if (/SCRIPT|PLAN|LLM|GPT|GEMINI/i.test(upper) && !/TIMELINE|TIME|IMG|IMAGE|VISUAL|CARD|VOICE|TTS/i.test(upper)) { st = "plan"; label = /SCRIPT/i.test(upper) ? "SCRIPT" : "PLAN"; }
   else if (/TTS|VOX|VOICE|VOICEOVER|SARVAM|ELEVEN/i.test(upper)) { st = "tts"; label = upper.match(/VO[A-Z]*\s*\d/i) ? upper.slice(0, 12) : "VOICE"; }
-  else if (/TIMELINE|TIMING|ANCHOR|LAYOUT/i.test(upper)) { st = "time"; label = "TIMING"; }
   else if (/IMG|IMAGE|WEB|VISUAL|CARD/i.test(upper)) { st = "img"; label = /WEB/i.test(upper) ? "WEB IMG" : "IMAGES"; }
   else if (/RENDER|MP4|FFMPEG|ENCODE/i.test(upper)) { st = "mp4"; label = "RENDER"; }
   else if (/DONE|COMPLETE|READY|FINAL/i.test(upper)) { st = "done"; label = "DONE"; }
-  else if (/PAUSE|PAUSED|WAIT/i.test(upper)) { st = "pause"; label = "PAUSED"; }
   else if (/ERROR|FAIL|RETRY/i.test(upper)) { st = "error"; label = /RETRY/i.test(upper) ? "RETRY" : "ERROR"; }
   else { st = "plan"; label = label || "…"; }
   stylePill(st, label);
@@ -334,7 +330,7 @@ function viewMedia(path,label){
 }
 // InfoReel native provider window controller. No root or Shizuku required for the
 // accessibility path. All launches are verified from Android's window bounds.
-var FLOAT_CONTROLLER_VERSION="4.7-floating-patch-2";
+var FLOAT_CONTROLLER_VERSION="4.8-floating-controller";
 var windowSession={owner:"",fallback:false,missingAt:0,recoveries:0,openedByUs:false};
 
 function getProviderWindowMode(){
@@ -484,8 +480,9 @@ function providerFrameSafe(){
 }
 function providerRelativeClick(rx,ry){var r=providerRect();return r?providerClick(r.left+rectWidth(r)*rx,r.top+rectHeight(r)*ry):false;}
 function providerBack(){
-  var w=providerWindow();
-  if(isProviderPkg(currentPackage())||w&&w.focused){back();return true;}
+  var all=interactiveWindows(),w=selectProviderWindow(all,active.pkgs,device.width,device.height);
+  var focusedOwn=w&&providerWindowsForActions(all,w).some(function(a){return a.focused;});
+  if(isProviderPkg(currentPackage())||focusedOwn){back();return true;}
   return false; // Never send global Back to the user's other app.
 }
 function providerBoundsMatch(r,a,minWidth,minHeight){
@@ -712,7 +709,20 @@ function sceneAudioPath(prefix) {
   if (files.exists(prefix + ".wav")) return prefix + ".wav";
   return null;
 }
-
+function freeStorageBytes() {
+  try {
+    if (typeof java === "undefined" || !C || !C.root) return -1;
+    var f = new java.io.File(C.root);
+    return Number(f.getUsableSpace());
+  } catch (e) { return -1; }
+}
+function confirmFreeSpace(minBytes, actionLabel) {
+  var free = freeStorageBytes();
+  if (free < 0 || free >= minBytes) return true;
+  var mb = Math.round(free / (1024 * 1024));
+  var needMb = Math.round(minBytes / (1024 * 1024));
+  return dialogs.confirm("Low storage (" + mb + " MB free)", (actionLabel || "This step") + " recommends at least " + needMb + " MB free. Continue anyway?");
+}
 
 function readJson(p, def){try{if(p&&files.exists(p))return JSON.parse(files.read(p));}catch(e){}return def;}
 var pauseRequested=false;
@@ -1134,20 +1144,34 @@ function editGeneratedFrame(prefix){
     }
   }
 }
+function runOcrTxt(imgPath, outBase, timeoutMs) {
+  var txt = outBase + ".txt", stFile = outBase + ".ocr.json";
+  files.remove(txt); files.remove(stFile);
+  invoke("python", [C.home + "/.newsreel/studio.py", "--ocr", imgPath, outBase, stFile, "hin+eng", "6", "txt"]);
+  var st = waitFor(function() {
+    if (!files.isFile(stFile)) return false;
+    return readJson(stFile, false);
+  }, timeoutMs || 60000, "OCR timed out", 600);
+  files.remove(stFile);
+  if (!st || st.status !== "OK" || !files.isFile(txt)) {
+    fail("OCR failed: " + String(st && st.error || "no output"));
+  }
+  return String(files.read(txt)).trim();
+}
 function ocrCurrentScreen(topRatio, bottomRatio) {
   ensureProjection();
-  var shot = safeCaptureScreen();
-  var top = Math.floor(shot.height * topRatio);
-  var bottom = Math.floor(shot.height * bottomRatio);
-  var crop = images.clip(shot, 0, top, shot.width, Math.max(100, bottom - top));
+  var shot = safeCaptureScreen(), crop = null;
   var base = job + "/ocr";
-  if (files.exists(base + ".txt")) files.remove(base + ".txt");
-  images.save(crop, base + ".png");
-  crop.recycle();
-  invoke("tesseract", [base + ".png", base, "-l", "hin+eng", "--tessdata-dir", C.home + "/.newsreel/tessdata", "--psm", "6"]);
-  return waitFor(function() {
-    return files.exists(base + ".txt") ? files.read(base + ".txt").trim() : false;
-  }, 45000, "OCR timed out", 600);
+  try {
+    var top = Math.floor(shot.height * topRatio);
+    var bottom = Math.floor(shot.height * bottomRatio);
+    crop = images.clip(shot, 0, top, shot.width, Math.max(100, bottom - top));
+    images.save(crop, base + ".png");
+  } finally {
+    try { if (crop) crop.recycle(); } catch (e) {}
+    try { if (shot) shot.recycle(); } catch (e) {}
+  }
+  return runOcrTxt(base + ".png", base, 45000);
 }
 function source() {
   var pkg = currentPackage(), ins = /inshorts|newsinshorts/i.test(pkg), seen = {}, chunks = [];
@@ -1284,7 +1308,9 @@ function capturePhoto() {
       if(pick===0){
         ensureProjection();sleep(350);
         var shot=safeCaptureScreen(),w=shot.getWidth(),h=shot.getHeight();
-        var crop=images.clip(shot,0,Math.floor(h*.06),w,Math.floor(h*.84));
+        var crop=null;
+        try{crop=images.clip(shot,0,Math.floor(h*.06),w,Math.floor(h*.84));}
+        finally{try{shot.recycle();}catch(e){}}
         savePhotoImage(crop);return;
       }
       var path=null,temp=null;
@@ -1357,17 +1383,13 @@ function analyzePhotoProvider(){
     "If no photo is attached, use missing. If it is a private chat, ID, bank screen or personal document use private and do not copy any personal information. Do not identify people from their faces.");
   return waitFor(function(){
     if(!providerPollReady())return false;
-    var arr=nodes().map(label);
+    var arr=providerNodes(true).map(label);
     for(var i=arr.length-1;i>=0;i--){var r=photoResponse(arr[i],tag);if(r)return r;}
     return photoResponse(arr.join("\n"),tag)||photoResponse(arr.join(" "),tag)||false;
   },120000,"Photo analysis response missing or unreadable",900);
 }
 function analyzePhotoOffline(){
-  var output=job+"/photo_ocr",txt=output+".txt";
-  files.remove(txt);
-  invoke("tesseract",[job+"/photo.png",output,"-l","hin+eng","--tessdata-dir",C.home+"/.newsreel/tessdata","--psm","6"]);
-  waitFor(function(){return files.isFile(txt);},60000,"Offline OCR unavailable",700);
-  sleep(500);return cleanPhotoText(files.read(txt));
+  return cleanPhotoText(runOcrTxt(job+"/photo.png",job+"/photo_ocr",60000));
 }
 function manualPhotoResult(ocr){
   if(!dialogs.confirm("Photo privacy","Use only a public/authorized photo. Do not create a reel from private chats, IDs, bank or personal documents."))fail("Photo privacy not approved");
@@ -1583,18 +1605,21 @@ function detectReferenceCandidates() {
       (pl.links || []).forEach(function(u) { if (u) add(u, "inshorts_publisher"); });
     }
   } catch (e) {}
-  // Inshorts / news publisher original link from on-screen nodes
+  // Inshorts / news publisher original link from on-screen nodes (skip unrelated apps/overlays)
   try {
     var pkg = currentPackage();
-    var nodes = collection(packageName(pkg).visibleToUser(true));
-    nodes.forEach(function(n) {
-      var t = String(n.text() || n.desc() || "").trim();
-      if (isHttpUrl(t)) add(t, "screen");
-      try {
-        var href = n.attr ? String(n.attr("href") || "") : "";
-        if (isHttpUrl(href)) add(href, "href");
-      } catch (e2) {}
-    });
+    var ownPkg = (typeof context !== "undefined" && context.getPackageName) ? context.getPackageName() : "";
+    if (pkg && pkg !== ownPkg && !/chatgpt|apps\.bard|launcher|systemui|termux/i.test(pkg)) {
+      var nodes = collection(packageName(pkg).visibleToUser(true));
+      nodes.forEach(function(n) {
+        var t = String(n.text() || n.desc() || "").trim();
+        if (isHttpUrl(t)) add(t, "screen");
+        try {
+          var href = n.attr ? String(n.attr("href") || "") : "";
+          if (isHttpUrl(href)) add(href, "href");
+        } catch (e2) {}
+      });
+    }
   } catch (e) {}
   // Relevance: prefer direct video and publisher pages over random links
   found.sort(function(a, b) {
@@ -1784,14 +1809,19 @@ function applyNarrationReferenceTiming(plan) {
     opts=opts.concat(["Choose another narration line","Trim clip to available frames","Approve adjusted placement (end-align)","Manual start","Explicitly skip reference"]);
     var c=sheet(title,opts);
     if(c<0)pauseReference("Timing not approved");
-    if(c===0&&valid){ref.reel_start=start/25;ref.timing_mode=manual?"manual":"narration";ref.narration_scene=idx>=0?idx+1:null;ref.narration_line=idx>=0?plan.scenes[idx].line:"";ref.timing_signature=signature;save(job+"/reference.json",JSON.stringify(ref,null,2));return;}
+    if(c===0){
+      if(!valid){toast("Choose one of the correction options below");continue;}
+      ref.reel_start=start/25;ref.timing_mode=manual?"manual":"narration";ref.narration_scene=idx>=0?idx+1:null;ref.narration_line=idx>=0?plan.scenes[idx].line:"";ref.timing_signature=signature;save(job+"/reference.json",JSON.stringify(ref,null,2));return;
+    }
     if(c===1){var picked=sheet("Choose narration anchor",plan.scenes.map(function(s,i){return (t.scenes[i].start)+"s · "+s.line;}));if(picked>=0){idx=picked;start=frame(t.scenes[idx].start);manual=false;}}
     if(c===2){
       var available=total-(start===null?0:start);
       if(available<1){toast("Choose an earlier anchor first");continue;}
       var cfg=ref.approved_config||readJson(job+"/ref_cfg.json",null);
       if(!cfg){pauseReference("Missing approved trim configuration");}
-      cfg.end_time=Math.min(cfg.end_time,cfg.start_time+Math.min(available,len)/25);cfg.reel_start=start===null?0:start/25;
+      var startSec=Number(cfg.start_time||0);
+      var curEnd=(cfg.end_time!=null&&isFinite(Number(cfg.end_time)))?Number(cfg.end_time):(startSec+len/25);
+      cfg.end_time=Math.min(curEnd,startSec+Math.min(available,len)/25);cfg.reel_start=start===null?0:start/25;
       ref.approved=false;save(job+"/reference.json",JSON.stringify(ref));invalidateReferenceImages();
       var result=previewReference(cfg);
       if(result==="replace"){handleReferenceFlow();return applyNarrationReferenceTiming(plan);}
@@ -2055,7 +2085,7 @@ function findImageNode(list) {
     var n = list[i], b = n.bounds();
     var bw = b.width(), bh = b.height();
     if (!providerBoundsMatch(rectFromNative(b),areaRect,.28,.14)) continue;
-        var lbl = label(n), cls = String(n.className() || "");
+    var lbl = label(n), cls = String(n.className() || "");
     var isLabeledImg = active.image.test(lbl);
     var isImgView = /ImageView$/i.test(cls);
     if (!isLabeledImg && !isImgView) continue;
@@ -2123,18 +2153,28 @@ function parseDownloadMenuTsv(tsv){
     var key=c.slice(1,5).join(":"),line=lines[key]||{parts:[],conf:0};
     line.parts.push({word:word,x:x,y:y,w:w,h:h,conf:conf});line.conf+=conf;lines[key]=line;
   }
+  var dlTargetRx=/^(?:download|save)(?: (?:image|full size|original|photo|picture|full resolution|high resolution|to device|to gallery|generated|the|this|file|as))*[.!]?$/i;
+  var menuItemRx=/^(?:share(?: image| photo| link)?|copy(?: image| link| text)?|edit(?: image)?|report(?: image)?|open(?: image| in)?|save(?: image)?|download)$/i;
   var best=null,menuWords=0;
   Object.keys(lines).forEach(function(k){
-    var phrase=lines[k].parts.map(function(v){return v.word;}).join(" ").trim();
-    if(/^(?:share(?: image)?|copy(?: image| link)?|edit(?: image)?|report(?: image)?|open(?: image)?|save(?: image)?|download(?: full size| image)?)$/i.test(phrase))menuWords++;
+    lines[k].parts.sort(function(x,y){return x.x-y.x;});
+    var phrase=lines[k].parts.map(function(v){return v.word;}).join(" ").replace(/[-–—]+/g," ").replace(/\s+/g," ").trim();
+    if(dlTargetRx.test(phrase)||menuItemRx.test(phrase))menuWords++;
   });
   Object.keys(lines).forEach(function(k){
-    var a=lines[k];a.parts.sort(function(x,y){return x.x-y.x;});
-    var text=a.parts.map(function(v){return v.word;}).join(" ").replace(/[-–—]+/g," ").trim();
-    if(!/^(?:download|save)(?: (?:image|full size|original|photo|picture|full resolution|to device|to gallery|generated|the|this))*[.!]?$/i.test(text))return;
+    var a=lines[k];
+    var text=a.parts.map(function(v){return v.word;}).join(" ").replace(/[-–—]+/g," ").replace(/\s+/g," ").trim();
+    if(!dlTargetRx.test(text))return;
     var first=a.parts[0],avg=a.conf/a.parts.length;if(avg<70||first.conf<70)return;
+    var minX=first.x,maxX=first.x+first.w,minY=first.y,maxY=first.y+first.h;
+    a.parts.forEach(function(p){
+      if(p.x<minX)minX=p.x;
+      if(p.x+p.w>maxX)maxX=p.x+p.w;
+      if(p.y<minY)minY=p.y;
+      if(p.y+p.h>maxY)maxY=p.y+p.h;
+    });
     var score=a.parts.length*5+avg;
-    if(!best||score>best.score)best={x:first.x+first.w/2,y:first.y+first.h/2,score:score};
+    if(!best||score>best.score)best={x:(minX+maxX)/2,y:(minY+maxY)/2,score:score};
   });
   return best&&menuWords>=2?best:null;
 }
@@ -2148,7 +2188,7 @@ function menuCaptureRect(){
 function equalMenuRect(a,b){return a&&b&&Math.abs(a.left-b.left)<=3&&Math.abs(a.top-b.top)<=3&&Math.abs(a.right-b.right)<=3&&Math.abs(a.bottom-b.bottom)<=3;}
 function downloadMenuOCR(){
   var r=menuCaptureRect();if(!r||!job||!projection)return false;
-  var key=job+"/.download_menu_"+Date.now(),png=key+".png",tsv=key+".tsv",shot=null,crop=null,scaled=null;
+  var key=job+"/.download_menu_"+Date.now(),png=key+".png",tsv=key+".tsv",stFile=key+".ocr.json",shot=null,crop=null,scaled=null;
   try{
     shot=safeCaptureScreen();
     if(!equalMenuRect(r,menuCaptureRect()))return false;
@@ -2159,13 +2199,19 @@ function downloadMenuOCR(){
     var scale=Math.max(1,Math.min(3,1100/w,1800/h)),sw=Math.round(w*scale),sh=Math.round(h*scale);
     scaled=images.resize(crop,[sw,sh]);
     images.save(scaled,png,"png",100);
-    invoke("tesseract",[png,key,"-l","eng","--tessdata-dir",C.home+"/.newsreel/tessdata","--psm","11","tsv"]);
-    var end=Date.now()+9000,raw="";
+    files.remove(tsv);files.remove(stFile);
+    invoke("python",[C.home+"/.newsreel/studio.py","--ocr",png,key,stFile,"eng","11","tsv"]);
+    var end=Date.now()+12000,raw="",done=false;
     while(Date.now()<end){
-      checkpoint();sleep(300);
-      if(!files.isFile(tsv))continue;
-      var a=String(files.read(tsv));if(a.length>0&&a===raw)break;raw=a;
+      checkpoint();sleep(250);
+      if(!files.isFile(stFile))continue;
+      var st=readJson(stFile,null);
+      if(!st)continue;
+      if(st.status!=="OK")return false;
+      done=true;break;
     }
+    if(!done||!files.isFile(tsv))return false;
+    raw=String(files.read(tsv));
     var hit=parseDownloadMenuTsv(raw);
     if(!hit||!equalMenuRect(r,menuCaptureRect()))return false;
     // Confirm the same menu location in screen coordinates after OCR.
@@ -2176,8 +2222,17 @@ function downloadMenuOCR(){
     try{if(scaled)scaled.recycle();}catch(e){}
     try{if(crop)crop.recycle();}catch(e){}
     try{if(shot)shot.recycle();}catch(e){}
-    try{files.remove(png);files.remove(tsv);}catch(e){}
+    try{files.remove(png);files.remove(tsv);files.remove(stFile);}catch(e){}
   }
+  return false;
+}
+function dismissProviderPopup(){
+  try{
+    var all=interactiveWindows(),w=selectProviderWindow(all,active.pkgs,device.width,device.height);
+    if(!w)return false;
+    var own=providerWindowsForActions(all,w);
+    if(own.length>1&&providerBack()){sleep(350);return true;}
+  }catch(e){}
   return false;
 }
 function triggerImageDownload(target,allowViewer){
@@ -2189,8 +2244,8 @@ function triggerImageDownload(target,allowViewer){
     button=waitDownloadAction(1800);
     if(button&&tap(button)){log("Image download: image menu");return true;}
     if(downloadMenuOCR())return true;
-    // Only close a verified viewer/menu, never navigate the user's other app.
-    if(!editor()&&isViewerScreen(nodes()))closeImageViewer();
+    // Close the provider's own popup menu or viewer before attempting fallback.
+    if(!dismissProviderPopup()&&!editor()&&isViewerScreen(nodes()))closeImageViewer();
   }
   var r=imageTargetRect(target);
   if(r&&active.key==="gemini"&&!viewer&&providerFrameSafe()){
@@ -2201,7 +2256,7 @@ function triggerImageDownload(target,allowViewer){
       button=waitDownloadAction(2000);
       if(button&&tap(button)){log("Image download: compact artwork menu");return true;}
       if(downloadMenuOCR())return true;
-      if(!editor()&&isViewerScreen(nodes()))closeImageViewer();
+      if(!dismissProviderPopup()&&!editor()&&isViewerScreen(nodes()))closeImageViewer();
     }
   }
   if(!allowViewer)return false;
@@ -2272,7 +2327,7 @@ function saveCleanCrop(prefix, box, sig) {
   var h = Math.max(10, Math.min(sh - y, Math.round(box.h)));
   var crop = images.clip(cleanShot, x, y, w, h);
   var tmp = pngPath + ".part.png";
-  try { images.save(crop, tmp, "png", 100); } finally { crop.recycle(); }
+  try { images.save(crop, tmp, "png", 100); } finally { crop.recycle(); cleanShot.recycle(); }
   if (Array.isArray(sig) && sig.length > 0) save(prefix + ".sig", JSON.stringify(sig));
   android.system.Os.rename(tmp, pngPath);
   return { w: w, h: h };
@@ -2364,8 +2419,12 @@ function pictureAttempt(scene, index, prefix, tag, isFallback, attemptNum, planO
       "No text, letters or captions. Real people only from behind. Scene idea: " + idea +
       ". After generating, reply on a separate line with only this receipt: " + receipt;
   }
-  if(isFallback)promptText=symbolicImagePrompt(scene,planObj,index,PANEL,receipt);
-  if(active.key==="gemini")promptText+=" Keep the bottom 12 percent as expendable background and keep all important artwork above it for reel framing.";
+  var geminiHint = active.key === "gemini" ? " Keep the bottom 12 percent as expendable background and keep all important artwork above it for reel framing." : "";
+  if (isFallback) promptText = symbolicImagePrompt(scene, planObj, index, PANEL, receipt, geminiHint);
+  else if (geminiHint) {
+    var afterIdx = promptText.lastIndexOf(" After generating,");
+    promptText = afterIdx >= 0 ? promptText.slice(0, afterIdx) + geminiHint + promptText.slice(afterIdx) : promptText + geminiHint;
+  }
   send(promptText);
   var stable = null, since = 0, scrolled = 0, began = Date.now(), replyDone = false, refused = false;
   var detectedTarget = null;
@@ -2470,11 +2529,11 @@ function symbolicSceneConcept(scene,plan,index){
   }
   return {kind:"general",description:["a neutral editorial tabletop with an unmarked notebook and directional light","an abstract photographic still life of simple objects representing a news update","a softly lit empty urban setting with neutral editorial composition"][index%3]};
 }
-function symbolicImagePrompt(scene,plan,index,panel,receipt){
+function symbolicImagePrompt(scene,plan,index,panel,receipt,extraHint){
   var concept=symbolicSceneConcept(scene,plan,index), ar=panel?panel.width/panel.height:9/16;
   var shape=ar>1.55?"16:9":ar>1.15?"4:3":ar<.75?"9:16":"1:1";
   return "Create ONE original, generic editorial illustration, aspect ratio "+shape+". Subject: "+concept.description+
-    ". It is only a symbolic illustration, not a documentary depiction. No identifiable people, faces, real brands, characters, copyrighted artwork, logos, flags, violence, or text. No letters or numbers. Keep important content centered and the lower margin clear. Separate factual captions will be placed by the reel editor. After generating, reply separately with "+receipt+".";
+    ". It is only a symbolic illustration, not a documentary depiction. No identifiable people, faces, real brands, characters, copyrighted artwork, logos, flags, violence, or text. No letters or numbers. Keep important content centered and the lower margin clear. Separate factual captions will be placed by the reel editor."+(extraHint||"")+" After generating, reply separately with "+receipt+".";
 }
 
 // Exactly two normal technical attempts at most; an explicit refusal skips the
@@ -2572,15 +2631,23 @@ function titleFolder(dir) {
     return new java.io.File(dir).renameTo(new java.io.File(dest)) ? dest : dir;
   } catch (e) { log("Folder rename skipped: " + e); return dir; }
 }
+function renderStatusOf(dir) {
+  var p = dir + "/render.status";
+  return files.exists(p) ? String(files.read(p)).trim() : "";
+}
 function render() {
   var status = job + "/render.status", out = job + "/final.mp4";
-  if (!(files.exists(out) && files.exists(status) && files.read(status) === "OK")) {
-    if (files.exists(status) && files.read(status) !== "RUNNING") files.remove(status);
+  var curStatus = renderStatusOf(job);
+  if (!(files.exists(out) && curStatus === "OK")) {
+    if (curStatus !== "RUNNING" && typeof confirmFreeSpace === "function" && !confirmFreeSpace(1536 * 1024 * 1024, "Video render")) {
+      fail("Paused — free storage space and Resume.");
+    }
+    if (curStatus && curStatus !== "RUNNING") files.remove(status);
     invoke("python", [C.home + "/.newsreel/render.py", job]);
     var lastBeat = Date.now(), warned = false;
     waitFor(function() {
       if (!files.exists(status)) return false;
-      var s = files.read(status);
+      var s = renderStatusOf(job);
       if (s.indexOf("ERROR") === 0) fail(s);
       if (s === "RUNNING" && !warned && Date.now() - lastBeat > 240000) {
         toast("Render still running in Termux..."); warned = true;
@@ -2613,7 +2680,7 @@ function pipeline(resume, topic) {
     if(typeof topic==="string"){save(job+"/topic.txt",topic);save(job+"/article.txt",topic);}
   }
   resetProviderWindowSession();
-  if(files.exists(job+"/render.status")&&["RUNNING","OK"].indexOf(files.read(job+"/render.status"))>=0){render();return;}
+  if(["RUNNING","OK"].indexOf(renderStatusOf(job))>=0){render();return;}
   checkpoint();
   var sourcePath = job + "/article.txt", planPath = job + "/plan.json", tag = files.getName(job);
   if (!files.exists(sourcePath)) {
@@ -2738,10 +2805,19 @@ function textCard(scene, category, prefix) {
   try { bmp.compress(G.Bitmap.CompressFormat.PNG, 100, out); } finally { out.close(); bmp.recycle(); }
   files.write(prefix + ".card", "1");
 }
+function rebuildSceneSlots(p, slots, sceneIdx, fallbackSlot, tag) {
+  var targets = slots.filter(function(x) { return x.i === sceneIdx; });
+  if (!targets.length) targets = [fallbackSlot];
+  targets.forEach(function(t) {
+    checkpoint();
+    makeImage(p, t, tag, 1);
+    save(t.prefix + ".image.sig", slotSignature(p, t));
+  });
+}
 function previewImages(p,slots,tag){
   while(true){
     checkpoint();
-    var items=["Approve all scenes and render"].concat(slots.map(function(x){return {text:"Scene "+(x.i+1)+(x.panel?" · reference panel":" · normal")+(files.exists(x.prefix+".fallback")?" · "+(files.read(x.prefix+".fallback")==="local_card"?"Local fallback":"Symbolic illustration"):"")+" — "+p.scenes[x.i].line,thumbnail:sceneImagePath(x.prefix)};}));
+    var items=["Approve all scenes and render"].concat(slots.map(function(x){return {text:"Scene "+(x.i+1)+(x.panel?" · reference panel":" · normal")+(files.exists(x.prefix+".fallback")?" · "+(String(files.read(x.prefix+".fallback")).trim()==="local_card"?"Local fallback":"Symbolic illustration"):"")+" — "+p.scenes[x.i].line,thumbnail:sceneImagePath(x.prefix)};}));
     var c=sheet("Scene-wise review",items);if(c===0)return;if(c<0)pauseReference("Scene review cancelled");
     var slot=slots[c-1], i=slot.i, prefix=slot.prefix;
     var a=sheet("Scene "+(i+1),["View image","Play individual narration","Regenerate selected image (AI)","Replace from gallery","Edit visual prompt / search query","Edit narration line","Adjust generated image framing / original","Back"]);
@@ -2753,7 +2829,13 @@ function previewImages(p,slots,tag){
       if(picked){var img=images.read(picked);if(img){var temp=prefix+".replacement.png";images.save(img,temp,"png",100);img.recycle();if(new java.io.File(temp).length()>1000){clearImage(prefix);android.system.Os.rename(temp,prefix+".png");save(prefix+".image.sig",slotSignature(p,slot));}else{files.remove(temp);toast("Selected image too small");}}else toast("Invalid image");files.remove(dest);}
     }
     if(a===6)editGeneratedFrame(prefix);
-    if(a===4||a===5){if(editScene(p,i,a===5)){save(job+"/plan.json",JSON.stringify(p,null,2));if(a===5)pauseReference("Narration changed; resume to rebuild timings and affected assets");else{makeImage(p,slot,tag,1);save(prefix+".image.sig",slotSignature(p,slot));}}}
+    if(a===4||a===5){
+      if(editScene(p,i,a===5)){
+        save(job+"/plan.json",JSON.stringify(p,null,2));
+        if(a===5)pauseReference("Narration changed; resume to rebuild timings and affected assets");
+        else rebuildSceneSlots(p,slots,i,slot,tag);
+      }
+    }
   }
 }
 function voiceIdentity(c){return [c.engine,c.voice_speed,c.sarvam_model,c.sarvam_speaker,c.sarvam_pace,c.elevenlabs_voice,c.elevenlabs_model,c.edge_voice,c.edge_rate];}
@@ -2763,8 +2845,27 @@ function invalidateReferenceImages(){(files.listDir(job)||[]).forEach(function(n
 function slotSignature(p,slot){var ref=slot.panel?loadRefMeta():null;return JSON.stringify([p.scenes[slot.i],p.category,active.key,loadImgCfg().mode,slot.panel,ref?ref.source_hash:null,ref?ref.crop:null]);}
 function editScene(p,i,line){
   var s=p.scenes[i],base=sceneBase(i),changed=false;
-  if(line){var value=dialogs.rawInput("Hindi narration",s.line);if(value!==null&&/[\u0900-\u097f]/.test(value)&&value.length<=300&&value!==s.line){s.line=value.trim();clearVoice(base);changed=true;}}
-  else{var prompt=dialogs.rawInput("Visual prompt",s.visual);if(prompt!==null&&prompt.trim().length>=12&&prompt!==s.visual){s.visual=prompt.trim();changed=true;}var q=dialogs.rawInput("Web search query",s.search_query||"");if(q!==null&&q!==s.search_query){s.search_query=q.trim();changed=true;}}
+  if(line){
+    var value=dialogs.rawInput("Hindi narration",s.line);
+    if(value!==null){
+      var trimmedLine=String(value).trim();
+      if(trimmedLine!==s.line){
+        if(!/[\u0900-\u097f]/.test(trimmedLine)||trimmedLine.length>300)toast("Hindi (Devanagari) text needed, max 300 chars");
+        else{s.line=trimmedLine;clearVoice(base);changed=true;}
+      }
+    }
+  }else{
+    var prompt=dialogs.rawInput("Visual prompt",s.visual);
+    if(prompt!==null){
+      var trimmedPrompt=String(prompt).trim();
+      if(trimmedPrompt!==s.visual){
+        if(trimmedPrompt.length<12)toast("Visual prompt must be at least 12 characters");
+        else{s.visual=trimmedPrompt;changed=true;}
+      }
+    }
+    var q=dialogs.rawInput("Web search query",s.search_query||"");
+    if(q!==null&&String(q).trim()!==String(s.search_query||"")){s.search_query=String(q).trim();changed=true;}
+  }
   if(changed){clearImage(base);clearImage(base+"r");files.remove(job+"/timeline.json");files.remove(job+"/script_approved.json");files.remove(job+"/render.status");}
   return changed;
 }
@@ -2794,7 +2895,7 @@ function runJob(resume, topic) {
     } catch (e) {
       var safe=sanitizeLog(e);setBadge("PAUSED");log(safe); if(job)files.append(job+"/progress.log",safe+"\n");
       dialogs.alert("InfoReel paused",safe+"\n"+job);
-      if(job&&files.isDir(job)&&!files.exists(job+"/final.mp4")&&(!files.exists(job+"/render.status")||files.read(job+"/render.status")!=="RUNNING")){
+      if(job&&files.isDir(job)&&!files.exists(job+"/final.mp4")&&renderStatusOf(job)!=="RUNNING"){
         var stopChoice=sheet("Job safely stopped",["Keep pending / resume later","Cancel job (keep files)"]);
         if(stopChoice===1&&dialogs.confirm("Cancel this job?","Files are preserved; job is removed from pending queue.")){
           save(job+"/discarded","1");storages.create("newsreel-v1").remove("pending");
@@ -2828,10 +2929,14 @@ function drawEditorialSymbol(canvas,G,W,H,kind){
   }
   canvas.restore();
 }
+function renderStatusTrim(dir) {
+  var p = dir + "/render.status";
+  return files.exists(p) ? String(files.read(p)).trim() : "";
+}
 function editPendingScriptLine() {
   var prefs = storages.create("newsreel-v1"), pending = prefs.get("pending", "");
   if (!pending || !files.exists(pending + "/plan.json")) { toast("No pending plan.json found."); return; }
-  if(files.exists(pending+"/render.status")&&files.read(pending+"/render.status")==="RUNNING"){toast("Render in progress; resume first");return;}
+  if (renderStatusTrim(pending) === "RUNNING") { toast("Render in progress; resume first"); return; }
   var plan = JSON.parse(files.read(pending + "/plan.json"));
   var idx=sheet("Edit scene",plan.scenes.map(function(s,i){return "Scene "+(i+1)+" · "+s.line;}));
   if(idx<0)return;
@@ -2840,34 +2945,91 @@ function editPendingScriptLine() {
   var prev=job;job=pending;
   try{if(editScene(plan,idx,c===0)){save(pending+"/plan.json",JSON.stringify(plan,null,2));toast("Updated — Resume to rebuild affected assets");}}finally{job=prev;}
 }
+function isCompletedTempFile(name) {
+  if (name === "cover.jpg" || name === "final.mp4") return false;
+  if (/\.(png|jpe?g|webp|img|wav|mp3|sig|tmp|part|status|fallback|err)$/i.test(name)) return true;
+  if (/(\.tts\.txt|\.q\.txt|\.words\.json|\.generated\.json|\.frame\.cfg\.json|\.frame\.result\.json|\.image\.sig|\.voice\.sig|\.credit\.txt|\.ocr\.json|_clean\.tmp\.png)$/i.test(name)) return true;
+  if (/^ref_(raw(?:_[a-z0-9]+)?\.(?:mp4|webm|mkv|mov)|processed\.mp4|preview\.mp4|preview_layout\.png|detect\.json|download\.json|cfg\.json|meta\.json|dl_meta\.json|sample\.ass|draft\.json|probe\.json|verify\.json|retry\.json)$/i.test(name)) return true;
+  if (/^\.download_menu_/i.test(name)) return true;
+  if (name === "encoding.mp4" || name === "encoding_ref.mp4" || name === "ref_preview.mp4" || name === "timeline.json" || name === "ocr.txt" || name === "photo_ocr.txt") return true;
+  return false;
+}
 function cleanOldTempFiles() {
   var dirs = files.listDir(C.root), removed = 0;
   var prefs = storages.create("newsreel-v1"), pending = prefs.get("pending", "");
   for (var i = 0; i < dirs.length; i++) {
     var d = C.root + "/" + dirs[i];
-    if (!files.isDir(d) || dirs[i] === "assets") continue;
+    if (!files.isDir(d) || dirs[i] === "assets" || dirs[i] === "backups") continue;
     // Never delete files required by an active pending job
     if (pending && d === pending) continue;
     if (!files.exists(d + "/final.mp4")) continue;
     var items = files.listDir(d);
     for (var j = 0; j < items.length; j++) {
-      var name = items[j];
-      if ((/\.(png|jpe?g|webp|img|wav|mp3|sig|tmp|part|status|fallback)$/i.test(name) && name !== "cover.jpg") ||
-          /(\.tts\.txt|\.q\.txt|\.words\.json|_clean\.tmp\.png)$/i.test(name) ||
-          /^ref_(raw\.mp4|processed\.mp4|preview\.mp4|preview_layout\.png|detect\.json|download\.json|cfg\.json|meta\.json|dl_meta\.json|sample\.ass)$/i.test(name) ||
-          name === "encoding.mp4" || name === "ref_preview.mp4" || name === "timeline.json") {
-        files.remove(d + "/" + name); removed++;
+      var name = items[j], full = d + "/" + name;
+      if (name === "originals" && files.isDir(full)) {
+        if (files.removeDir(full)) removed++;
+        continue;
+      }
+      if (isCompletedTempFile(name)) {
+        files.remove(full); removed++;
       }
     }
   }
-  toast("Cleaned " + removed + " temp files.");
+  toast("Cleaned " + removed + " temp files/folders.");
+}
+function dirSizeBytes(dir, depth) {
+  if (depth > 4 || typeof java === "undefined") return 0;
+  var total = 0;
+  try {
+    var list = new java.io.File(dir).listFiles();
+    if (!list) return 0;
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      total += f.isDirectory() ? dirSizeBytes(String(f.getAbsolutePath()), depth + 1) : Number(f.length());
+    }
+  } catch (e) {}
+  return total;
+}
+function cleanStaleJobFolders() {
+  var prefs = storages.create("newsreel-v1"), pending = prefs.get("pending", "");
+  var entries = (files.listDir(C.root) || []).filter(function(n) {
+    var d = C.root + "/" + n;
+    if (!files.isDir(d) || n === "assets" || n === "backups") return false;
+    if (pending && d === pending) return false;
+    if (files.exists(d + "/final.mp4")) return false;
+    return files.exists(d + "/discarded") || /^\d{10,}$/.test(n);
+  }).sort();
+  if (!entries.length) { toast("No old/discarded folders found"); return; }
+  var discarded = entries.filter(function(n) { return files.exists(C.root + "/" + n + "/discarded"); });
+  var rows = [];
+  if (discarded.length) rows.push("Delete ALL discarded folders (" + discarded.length + ")");
+  entries.forEach(function(n) {
+    var d = C.root + "/" + n;
+    var mb = (dirSizeBytes(d, 0) / (1024 * 1024)).toFixed(1);
+    var tag = files.exists(d + "/discarded") ? "discarded" : (files.exists(d + "/stage.txt") ? String(files.read(d + "/stage.txt")).trim().slice(0, 28) : "unfinished");
+    rows.push(n + " · " + mb + " MB · " + tag);
+  });
+  var pick = sheet("Clean old / discarded folders", rows);
+  if (pick < 0) return;
+  if (discarded.length && pick === 0) {
+    if (!dialogs.confirm("Delete discarded folders?", "Permanently remove " + discarded.length + " discarded folder(s)? Completed reels and active pending job are untouched.")) return;
+    var count = 0;
+    discarded.forEach(function(n) { if (files.removeDir(C.root + "/" + n)) count++; });
+    toast("Deleted " + count + " discarded folder(s).");
+    return;
+  }
+  var idx = discarded.length ? pick - 1 : pick;
+  var name = entries[idx], full = C.root + "/" + name;
+  if (dialogs.confirm("Delete folder?", "Permanently delete " + name + " and all files inside it?")) {
+    toast(files.removeDir(full) ? ("Deleted " + name) : ("Failed to delete " + name));
+  }
 }
 
 /** Independent regeneration: normal scene images and reference-panel images (s01r, s02r, …). */
 function regenerateImagesMenu() {
   var prefs = storages.create("newsreel-v1"), pending = prefs.get("pending", "");
   if (!pending || !files.exists(pending + "/plan.json")) { toast("No pending plan."); return; }
-  if(files.exists(pending+"/render.status")&&files.read(pending+"/render.status")==="RUNNING"){toast("Render in progress; resume first");return;}
+  if (renderStatusTrim(pending) === "RUNNING") { toast("Render in progress; resume first"); return; }
   var plan = JSON.parse(files.read(pending + "/plan.json"));
   var slots=[];
   plan.scenes.forEach(function(s,i){var base=pending+"/s"+("0"+(i+1)).slice(-2);[base,base+"r"].forEach(function(p){if(sceneImagePath(p))slots.push({prefix:p,text:"Scene "+(i+1)+(p===base?" normal":" reference panel"),thumbnail:sceneImagePath(p)});});});
@@ -2885,7 +3047,7 @@ function selectPending(){
 }
 function managePending(){
   var selected=selectPending();if(!selected)return;
-  if(files.exists(selected+"/render.status")&&files.read(selected+"/render.status")==="RUNNING"){if(dialogs.confirm("Render in progress","Resume/wait for export?"))runJob(true);return;}
+  if(renderStatusTrim(selected)==="RUNNING"){if(dialogs.confirm("Render in progress","Resume/wait for export?"))runJob(true);return;}
   var c=sheet("Pending job · "+files.getName(selected),["Resume","Review saved settings","Edit script / visual","Regenerate selected image","Change reference mode / reselect","Discard (keep files)"]);
   if(c===0)runJob(true);
   if(c===1){
@@ -2948,9 +3110,10 @@ function diagnosticsMenu(){
   if(c===2){setClip(rows.join("\n"));toast("Copied");}
 }
 function backupMenu(){
-  var c=sheet("Backup and cleanup",["Backup settings and pending jobs (private ZIP)","Clean temporary assets of completed reels"]);
+  var c=sheet("Backup and cleanup",["Backup settings and pending jobs (private ZIP)","Clean temporary assets of completed reels","Clean old/discarded unfinished folders"]);
   if(c===1)cleanOldTempFiles();
-  if(c===0&&dialogs.confirm("Backup contains private files","Includes API settings and pending job media. Store securely; do not share the ZIP.")){
+  if(c===2)cleanStaleJobFolders();
+  if(c===0&&confirmFreeSpace(1024*1024*1024,"Backup ZIP")&&dialogs.confirm("Backup contains private files","Includes API settings and pending job media. Store securely; do not share the ZIP.")){
     started=Date.now();
     try{var info=runHelper("studio.py",["--backup",C.root,C.root+"/backup_result.json"],C.root+"/backup_result.json",1200000);dialogs.alert("Backup",info.status==="OK"?info.path:String(info.error));}
     catch(e){dialogs.alert("Backup failed",sanitizeLog(e));}

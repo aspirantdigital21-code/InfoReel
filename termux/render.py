@@ -212,17 +212,27 @@ ICON_WORDS = (("warning", "down shock halt attack scam alert"), ("lock", "secur 
 
 FONT_DIR = Path.home() / ".newsreel" / "iconfont"
 ICON_URL = "https://raw.githubusercontent.com/google/material-design-icons/master/font/MaterialIcons-Regular."
+_ICON_DOWNLOAD_FAILED = False
 
 
 def material_glyph(name):
+    global _ICON_DOWNLOAD_FAILED
     try:
         FONT_DIR.mkdir(parents=True, exist_ok=True)
         for ext in ("ttf", "codepoints"):
             path = FONT_DIR / f"MaterialIcons-Regular.{ext}"
             if not path.exists():
-                with urllib.request.urlopen(ICON_URL + ext, timeout=20) as res:
-                    data = res.read()
-                path.write_bytes(data)
+                if _ICON_DOWNLOAD_FAILED:
+                    return None
+                try:
+                    with urllib.request.urlopen(ICON_URL + ext, timeout=4) as res:
+                        data = res.read()
+                except Exception:
+                    _ICON_DOWNLOAD_FAILED = True
+                    return None
+                tmp = path.with_suffix(path.suffix + ".tmp")
+                tmp.write_bytes(data)
+                tmp.replace(path)
         table = dict(line.split() for line in
                      (FONT_DIR / "MaterialIcons-Regular.codepoints").read_text().splitlines() if line.strip())
         return chr(int(table[name], 16)) if name in table else None
@@ -282,7 +292,7 @@ def write_platform_files(job, plan, title, summary, tags):
 
 def brand_pill(name, total_sec, accent):
     width = 120 + 21 * len(name)
-    left, top, h = 1040 - width, 56, 72
+    left, top, h = 1040 - width, 76, 72
     head = f"Dialogue: 4,0:00:00.00,{stamp(total_sec)},KaraokeSub,,0,0,0,,"
     pill = (f"m 36 0 l {width - 36} 0 b {width + 12} 0 {width + 12} {h} {width - 36} {h} "
             f"l 36 {h} b -12 {h} -12 0 36 0")
@@ -471,7 +481,7 @@ def checked_stats(job, scene):
         return []
     try:
         article = (job / "article.txt").read_text(encoding="utf-8")
-        article += " ".join(map(str, json.loads((job / "plan.json").read_text(encoding="utf-8")).get("facts") or []))
+        article += " " + " ".join(map(str, json.loads((job / "plan.json").read_text(encoding="utf-8")).get("facts") or []))
         article = article.replace(",", "")
     except OSError:
         article = ""

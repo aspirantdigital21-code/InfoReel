@@ -1,7 +1,11 @@
+function renderStatusTrim(dir) {
+  var p = dir + "/render.status";
+  return files.exists(p) ? String(files.read(p)).trim() : "";
+}
 function editPendingScriptLine() {
   var prefs = storages.create("newsreel-v1"), pending = prefs.get("pending", "");
   if (!pending || !files.exists(pending + "/plan.json")) { toast("No pending plan.json found."); return; }
-  if(files.exists(pending+"/render.status")&&files.read(pending+"/render.status")==="RUNNING"){toast("Render in progress; resume first");return;}
+  if (renderStatusTrim(pending) === "RUNNING") { toast("Render in progress; resume first"); return; }
   var plan = JSON.parse(files.read(pending + "/plan.json"));
   var idx=sheet("Edit scene",plan.scenes.map(function(s,i){return "Scene "+(i+1)+" · "+s.line;}));
   if(idx<0)return;
@@ -10,34 +14,91 @@ function editPendingScriptLine() {
   var prev=job;job=pending;
   try{if(editScene(plan,idx,c===0)){save(pending+"/plan.json",JSON.stringify(plan,null,2));toast("Updated — Resume to rebuild affected assets");}}finally{job=prev;}
 }
+function isCompletedTempFile(name) {
+  if (name === "cover.jpg" || name === "final.mp4") return false;
+  if (/\.(png|jpe?g|webp|img|wav|mp3|sig|tmp|part|status|fallback|err)$/i.test(name)) return true;
+  if (/(\.tts\.txt|\.q\.txt|\.words\.json|\.generated\.json|\.frame\.cfg\.json|\.frame\.result\.json|\.image\.sig|\.voice\.sig|\.credit\.txt|\.ocr\.json|_clean\.tmp\.png)$/i.test(name)) return true;
+  if (/^ref_(raw(?:_[a-z0-9]+)?\.(?:mp4|webm|mkv|mov)|processed\.mp4|preview\.mp4|preview_layout\.png|detect\.json|download\.json|cfg\.json|meta\.json|dl_meta\.json|sample\.ass|draft\.json|probe\.json|verify\.json|retry\.json)$/i.test(name)) return true;
+  if (/^\.download_menu_/i.test(name)) return true;
+  if (name === "encoding.mp4" || name === "encoding_ref.mp4" || name === "ref_preview.mp4" || name === "timeline.json" || name === "ocr.txt" || name === "photo_ocr.txt") return true;
+  return false;
+}
 function cleanOldTempFiles() {
   var dirs = files.listDir(C.root), removed = 0;
   var prefs = storages.create("newsreel-v1"), pending = prefs.get("pending", "");
   for (var i = 0; i < dirs.length; i++) {
     var d = C.root + "/" + dirs[i];
-    if (!files.isDir(d) || dirs[i] === "assets") continue;
+    if (!files.isDir(d) || dirs[i] === "assets" || dirs[i] === "backups") continue;
     // Never delete files required by an active pending job
     if (pending && d === pending) continue;
     if (!files.exists(d + "/final.mp4")) continue;
     var items = files.listDir(d);
     for (var j = 0; j < items.length; j++) {
-      var name = items[j];
-      if ((/\.(png|jpe?g|webp|img|wav|mp3|sig|tmp|part|status|fallback)$/i.test(name) && name !== "cover.jpg") ||
-          /(\.tts\.txt|\.q\.txt|\.words\.json|_clean\.tmp\.png)$/i.test(name) ||
-          /^ref_(raw\.mp4|processed\.mp4|preview\.mp4|preview_layout\.png|detect\.json|download\.json|cfg\.json|meta\.json|dl_meta\.json|sample\.ass)$/i.test(name) ||
-          name === "encoding.mp4" || name === "ref_preview.mp4" || name === "timeline.json") {
-        files.remove(d + "/" + name); removed++;
+      var name = items[j], full = d + "/" + name;
+      if (name === "originals" && files.isDir(full)) {
+        if (files.removeDir(full)) removed++;
+        continue;
+      }
+      if (isCompletedTempFile(name)) {
+        files.remove(full); removed++;
       }
     }
   }
-  toast("Cleaned " + removed + " temp files.");
+  toast("Cleaned " + removed + " temp files/folders.");
+}
+function dirSizeBytes(dir, depth) {
+  if (depth > 4 || typeof java === "undefined") return 0;
+  var total = 0;
+  try {
+    var list = new java.io.File(dir).listFiles();
+    if (!list) return 0;
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      total += f.isDirectory() ? dirSizeBytes(String(f.getAbsolutePath()), depth + 1) : Number(f.length());
+    }
+  } catch (e) {}
+  return total;
+}
+function cleanStaleJobFolders() {
+  var prefs = storages.create("newsreel-v1"), pending = prefs.get("pending", "");
+  var entries = (files.listDir(C.root) || []).filter(function(n) {
+    var d = C.root + "/" + n;
+    if (!files.isDir(d) || n === "assets" || n === "backups") return false;
+    if (pending && d === pending) return false;
+    if (files.exists(d + "/final.mp4")) return false;
+    return files.exists(d + "/discarded") || /^\d{10,}$/.test(n);
+  }).sort();
+  if (!entries.length) { toast("No old/discarded folders found"); return; }
+  var discarded = entries.filter(function(n) { return files.exists(C.root + "/" + n + "/discarded"); });
+  var rows = [];
+  if (discarded.length) rows.push("Delete ALL discarded folders (" + discarded.length + ")");
+  entries.forEach(function(n) {
+    var d = C.root + "/" + n;
+    var mb = (dirSizeBytes(d, 0) / (1024 * 1024)).toFixed(1);
+    var tag = files.exists(d + "/discarded") ? "discarded" : (files.exists(d + "/stage.txt") ? String(files.read(d + "/stage.txt")).trim().slice(0, 28) : "unfinished");
+    rows.push(n + " · " + mb + " MB · " + tag);
+  });
+  var pick = sheet("Clean old / discarded folders", rows);
+  if (pick < 0) return;
+  if (discarded.length && pick === 0) {
+    if (!dialogs.confirm("Delete discarded folders?", "Permanently remove " + discarded.length + " discarded folder(s)? Completed reels and active pending job are untouched.")) return;
+    var count = 0;
+    discarded.forEach(function(n) { if (files.removeDir(C.root + "/" + n)) count++; });
+    toast("Deleted " + count + " discarded folder(s).");
+    return;
+  }
+  var idx = discarded.length ? pick - 1 : pick;
+  var name = entries[idx], full = C.root + "/" + name;
+  if (dialogs.confirm("Delete folder?", "Permanently delete " + name + " and all files inside it?")) {
+    toast(files.removeDir(full) ? ("Deleted " + name) : ("Failed to delete " + name));
+  }
 }
 
 /** Independent regeneration: normal scene images and reference-panel images (s01r, s02r, …). */
 function regenerateImagesMenu() {
   var prefs = storages.create("newsreel-v1"), pending = prefs.get("pending", "");
   if (!pending || !files.exists(pending + "/plan.json")) { toast("No pending plan."); return; }
-  if(files.exists(pending+"/render.status")&&files.read(pending+"/render.status")==="RUNNING"){toast("Render in progress; resume first");return;}
+  if (renderStatusTrim(pending) === "RUNNING") { toast("Render in progress; resume first"); return; }
   var plan = JSON.parse(files.read(pending + "/plan.json"));
   var slots=[];
   plan.scenes.forEach(function(s,i){var base=pending+"/s"+("0"+(i+1)).slice(-2);[base,base+"r"].forEach(function(p){if(sceneImagePath(p))slots.push({prefix:p,text:"Scene "+(i+1)+(p===base?" normal":" reference panel"),thumbnail:sceneImagePath(p)});});});
@@ -55,7 +116,7 @@ function selectPending(){
 }
 function managePending(){
   var selected=selectPending();if(!selected)return;
-  if(files.exists(selected+"/render.status")&&files.read(selected+"/render.status")==="RUNNING"){if(dialogs.confirm("Render in progress","Resume/wait for export?"))runJob(true);return;}
+  if(renderStatusTrim(selected)==="RUNNING"){if(dialogs.confirm("Render in progress","Resume/wait for export?"))runJob(true);return;}
   var c=sheet("Pending job · "+files.getName(selected),["Resume","Review saved settings","Edit script / visual","Regenerate selected image","Change reference mode / reselect","Discard (keep files)"]);
   if(c===0)runJob(true);
   if(c===1){
@@ -118,9 +179,10 @@ function diagnosticsMenu(){
   if(c===2){setClip(rows.join("\n"));toast("Copied");}
 }
 function backupMenu(){
-  var c=sheet("Backup and cleanup",["Backup settings and pending jobs (private ZIP)","Clean temporary assets of completed reels"]);
+  var c=sheet("Backup and cleanup",["Backup settings and pending jobs (private ZIP)","Clean temporary assets of completed reels","Clean old/discarded unfinished folders"]);
   if(c===1)cleanOldTempFiles();
-  if(c===0&&dialogs.confirm("Backup contains private files","Includes API settings and pending job media. Store securely; do not share the ZIP.")){
+  if(c===2)cleanStaleJobFolders();
+  if(c===0&&confirmFreeSpace(1024*1024*1024,"Backup ZIP")&&dialogs.confirm("Backup contains private files","Includes API settings and pending job media. Store securely; do not share the ZIP.")){
     started=Date.now();
     try{var info=runHelper("studio.py",["--backup",C.root,C.root+"/backup_result.json"],C.root+"/backup_result.json",1200000);dialogs.alert("Backup",info.status==="OK"?info.path:String(info.error));}
     catch(e){dialogs.alert("Backup failed",sanitizeLog(e));}

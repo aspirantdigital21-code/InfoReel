@@ -119,7 +119,7 @@ function findImageNode(list) {
     var n = list[i], b = n.bounds();
     var bw = b.width(), bh = b.height();
     if (!providerBoundsMatch(rectFromNative(b),areaRect,.28,.14)) continue;
-        var lbl = label(n), cls = String(n.className() || "");
+    var lbl = label(n), cls = String(n.className() || "");
     var isLabeledImg = active.image.test(lbl);
     var isImgView = /ImageView$/i.test(cls);
     if (!isLabeledImg && !isImgView) continue;
@@ -187,18 +187,28 @@ function parseDownloadMenuTsv(tsv){
     var key=c.slice(1,5).join(":"),line=lines[key]||{parts:[],conf:0};
     line.parts.push({word:word,x:x,y:y,w:w,h:h,conf:conf});line.conf+=conf;lines[key]=line;
   }
+  var dlTargetRx=/^(?:download|save)(?: (?:image|full size|original|photo|picture|full resolution|high resolution|to device|to gallery|generated|the|this|file|as))*[.!]?$/i;
+  var menuItemRx=/^(?:share(?: image| photo| link)?|copy(?: image| link| text)?|edit(?: image)?|report(?: image)?|open(?: image| in)?|save(?: image)?|download)$/i;
   var best=null,menuWords=0;
   Object.keys(lines).forEach(function(k){
-    var phrase=lines[k].parts.map(function(v){return v.word;}).join(" ").trim();
-    if(/^(?:share(?: image)?|copy(?: image| link)?|edit(?: image)?|report(?: image)?|open(?: image)?|save(?: image)?|download(?: full size| image)?)$/i.test(phrase))menuWords++;
+    lines[k].parts.sort(function(x,y){return x.x-y.x;});
+    var phrase=lines[k].parts.map(function(v){return v.word;}).join(" ").replace(/[-–—]+/g," ").replace(/\s+/g," ").trim();
+    if(dlTargetRx.test(phrase)||menuItemRx.test(phrase))menuWords++;
   });
   Object.keys(lines).forEach(function(k){
-    var a=lines[k];a.parts.sort(function(x,y){return x.x-y.x;});
-    var text=a.parts.map(function(v){return v.word;}).join(" ").replace(/[-–—]+/g," ").trim();
-    if(!/^(?:download|save)(?: (?:image|full size|original|photo|picture|full resolution|to device|to gallery|generated|the|this))*[.!]?$/i.test(text))return;
+    var a=lines[k];
+    var text=a.parts.map(function(v){return v.word;}).join(" ").replace(/[-–—]+/g," ").replace(/\s+/g," ").trim();
+    if(!dlTargetRx.test(text))return;
     var first=a.parts[0],avg=a.conf/a.parts.length;if(avg<70||first.conf<70)return;
+    var minX=first.x,maxX=first.x+first.w,minY=first.y,maxY=first.y+first.h;
+    a.parts.forEach(function(p){
+      if(p.x<minX)minX=p.x;
+      if(p.x+p.w>maxX)maxX=p.x+p.w;
+      if(p.y<minY)minY=p.y;
+      if(p.y+p.h>maxY)maxY=p.y+p.h;
+    });
     var score=a.parts.length*5+avg;
-    if(!best||score>best.score)best={x:first.x+first.w/2,y:first.y+first.h/2,score:score};
+    if(!best||score>best.score)best={x:(minX+maxX)/2,y:(minY+maxY)/2,score:score};
   });
   return best&&menuWords>=2?best:null;
 }
@@ -212,7 +222,7 @@ function menuCaptureRect(){
 function equalMenuRect(a,b){return a&&b&&Math.abs(a.left-b.left)<=3&&Math.abs(a.top-b.top)<=3&&Math.abs(a.right-b.right)<=3&&Math.abs(a.bottom-b.bottom)<=3;}
 function downloadMenuOCR(){
   var r=menuCaptureRect();if(!r||!job||!projection)return false;
-  var key=job+"/.download_menu_"+Date.now(),png=key+".png",tsv=key+".tsv",shot=null,crop=null,scaled=null;
+  var key=job+"/.download_menu_"+Date.now(),png=key+".png",tsv=key+".tsv",stFile=key+".ocr.json",shot=null,crop=null,scaled=null;
   try{
     shot=safeCaptureScreen();
     if(!equalMenuRect(r,menuCaptureRect()))return false;
@@ -223,13 +233,19 @@ function downloadMenuOCR(){
     var scale=Math.max(1,Math.min(3,1100/w,1800/h)),sw=Math.round(w*scale),sh=Math.round(h*scale);
     scaled=images.resize(crop,[sw,sh]);
     images.save(scaled,png,"png",100);
-    invoke("tesseract",[png,key,"-l","eng","--tessdata-dir",C.home+"/.newsreel/tessdata","--psm","11","tsv"]);
-    var end=Date.now()+9000,raw="";
+    files.remove(tsv);files.remove(stFile);
+    invoke("python",[C.home+"/.newsreel/studio.py","--ocr",png,key,stFile,"eng","11","tsv"]);
+    var end=Date.now()+12000,raw="",done=false;
     while(Date.now()<end){
-      checkpoint();sleep(300);
-      if(!files.isFile(tsv))continue;
-      var a=String(files.read(tsv));if(a.length>0&&a===raw)break;raw=a;
+      checkpoint();sleep(250);
+      if(!files.isFile(stFile))continue;
+      var st=readJson(stFile,null);
+      if(!st)continue;
+      if(st.status!=="OK")return false;
+      done=true;break;
     }
+    if(!done||!files.isFile(tsv))return false;
+    raw=String(files.read(tsv));
     var hit=parseDownloadMenuTsv(raw);
     if(!hit||!equalMenuRect(r,menuCaptureRect()))return false;
     // Confirm the same menu location in screen coordinates after OCR.
@@ -240,8 +256,17 @@ function downloadMenuOCR(){
     try{if(scaled)scaled.recycle();}catch(e){}
     try{if(crop)crop.recycle();}catch(e){}
     try{if(shot)shot.recycle();}catch(e){}
-    try{files.remove(png);files.remove(tsv);}catch(e){}
+    try{files.remove(png);files.remove(tsv);files.remove(stFile);}catch(e){}
   }
+  return false;
+}
+function dismissProviderPopup(){
+  try{
+    var all=interactiveWindows(),w=selectProviderWindow(all,active.pkgs,device.width,device.height);
+    if(!w)return false;
+    var own=providerWindowsForActions(all,w);
+    if(own.length>1&&providerBack()){sleep(350);return true;}
+  }catch(e){}
   return false;
 }
 function triggerImageDownload(target,allowViewer){
@@ -253,8 +278,8 @@ function triggerImageDownload(target,allowViewer){
     button=waitDownloadAction(1800);
     if(button&&tap(button)){log("Image download: image menu");return true;}
     if(downloadMenuOCR())return true;
-    // Only close a verified viewer/menu, never navigate the user's other app.
-    if(!editor()&&isViewerScreen(nodes()))closeImageViewer();
+    // Close the provider's own popup menu or viewer before attempting fallback.
+    if(!dismissProviderPopup()&&!editor()&&isViewerScreen(nodes()))closeImageViewer();
   }
   var r=imageTargetRect(target);
   if(r&&active.key==="gemini"&&!viewer&&providerFrameSafe()){
@@ -265,7 +290,7 @@ function triggerImageDownload(target,allowViewer){
       button=waitDownloadAction(2000);
       if(button&&tap(button)){log("Image download: compact artwork menu");return true;}
       if(downloadMenuOCR())return true;
-      if(!editor()&&isViewerScreen(nodes()))closeImageViewer();
+      if(!dismissProviderPopup()&&!editor()&&isViewerScreen(nodes()))closeImageViewer();
     }
   }
   if(!allowViewer)return false;
@@ -336,7 +361,7 @@ function saveCleanCrop(prefix, box, sig) {
   var h = Math.max(10, Math.min(sh - y, Math.round(box.h)));
   var crop = images.clip(cleanShot, x, y, w, h);
   var tmp = pngPath + ".part.png";
-  try { images.save(crop, tmp, "png", 100); } finally { crop.recycle(); }
+  try { images.save(crop, tmp, "png", 100); } finally { crop.recycle(); cleanShot.recycle(); }
   if (Array.isArray(sig) && sig.length > 0) save(prefix + ".sig", JSON.stringify(sig));
   android.system.Os.rename(tmp, pngPath);
   return { w: w, h: h };
@@ -428,8 +453,12 @@ function pictureAttempt(scene, index, prefix, tag, isFallback, attemptNum, planO
       "No text, letters or captions. Real people only from behind. Scene idea: " + idea +
       ". After generating, reply on a separate line with only this receipt: " + receipt;
   }
-  if(isFallback)promptText=symbolicImagePrompt(scene,planObj,index,PANEL,receipt);
-  if(active.key==="gemini")promptText+=" Keep the bottom 12 percent as expendable background and keep all important artwork above it for reel framing.";
+  var geminiHint = active.key === "gemini" ? " Keep the bottom 12 percent as expendable background and keep all important artwork above it for reel framing." : "";
+  if (isFallback) promptText = symbolicImagePrompt(scene, planObj, index, PANEL, receipt, geminiHint);
+  else if (geminiHint) {
+    var afterIdx = promptText.lastIndexOf(" After generating,");
+    promptText = afterIdx >= 0 ? promptText.slice(0, afterIdx) + geminiHint + promptText.slice(afterIdx) : promptText + geminiHint;
+  }
   send(promptText);
   var stable = null, since = 0, scrolled = 0, began = Date.now(), replyDone = false, refused = false;
   var detectedTarget = null;
@@ -534,11 +563,11 @@ function symbolicSceneConcept(scene,plan,index){
   }
   return {kind:"general",description:["a neutral editorial tabletop with an unmarked notebook and directional light","an abstract photographic still life of simple objects representing a news update","a softly lit empty urban setting with neutral editorial composition"][index%3]};
 }
-function symbolicImagePrompt(scene,plan,index,panel,receipt){
+function symbolicImagePrompt(scene,plan,index,panel,receipt,extraHint){
   var concept=symbolicSceneConcept(scene,plan,index), ar=panel?panel.width/panel.height:9/16;
   var shape=ar>1.55?"16:9":ar>1.15?"4:3":ar<.75?"9:16":"1:1";
   return "Create ONE original, generic editorial illustration, aspect ratio "+shape+". Subject: "+concept.description+
-    ". It is only a symbolic illustration, not a documentary depiction. No identifiable people, faces, real brands, characters, copyrighted artwork, logos, flags, violence, or text. No letters or numbers. Keep important content centered and the lower margin clear. Separate factual captions will be placed by the reel editor. After generating, reply separately with "+receipt+".";
+    ". It is only a symbolic illustration, not a documentary depiction. No identifiable people, faces, real brands, characters, copyrighted artwork, logos, flags, violence, or text. No letters or numbers. Keep important content centered and the lower margin clear. Separate factual captions will be placed by the reel editor."+(extraHint||"")+" After generating, reply separately with "+receipt+".";
 }
 
 // Exactly two normal technical attempts at most; an explicit refusal skips the

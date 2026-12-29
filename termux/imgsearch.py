@@ -15,18 +15,32 @@ import time
 import urllib.parse
 import urllib.request
 
-HEADERS = {"User-Agent": "InfoReel/4.4 (personal video tool)"}
+HEADERS = {"User-Agent": "InfoReel/4.8 (personal video tool)"}
 CFG = Path("/sdcard/Movies/NewsReel/assets/image_mode.json")
 CACHE = Path.home() / ".newsreel" / "cache"
 LICENSE_OK = re.compile(r"^(cc0( 1\.0)?|public domain|cc by \d\.\d( [a-z]{2,3})?)$", re.I)
 SEARCH_SECONDS = 40   # no new candidate after this
 PUBLISH_SECONDS = 55  # never write the photo after this (app waits 75s)
+CACHE_PRUNE_SECONDS = 7 * 86400
 
 
 def write_status(status_file, msg):
     tmp = status_file.with_suffix(".tmp")
     tmp.write_text(msg, encoding="utf-8")
     os.replace(tmp, status_file)
+
+
+def prune_cache():
+    try:
+        cutoff = time.time() - CACHE_PRUNE_SECONDS
+        for entry in CACHE.glob("*.json"):
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    entry.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def get_json(url, headers=None):
@@ -39,6 +53,7 @@ def get_json(url, headers=None):
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     f.write_text(json.dumps(data), encoding="utf-8")
+    prune_cache()
     return data
 
 
@@ -154,7 +169,7 @@ def detect_corner_logos(img_path, w, h):
 
     boxes = []
     for line in res.stdout.splitlines()[1:]:
-        parts = line.split("	")
+        parts = line.split("\t")
         if len(parts) < 12:
             continue
         txt = parts[11].strip()
@@ -245,7 +260,7 @@ def download_best(query, subject, kind, out_jpg, used_file, app="", prefer="port
                 w, h = probe_image(raw)
                 if w < (300 if app else 480) or h < 360 or not 0.4 <= w / h <= 2.4:
                     continue
-                if not aspect_ok(w, h):
+                if not app and not aspect_ok(w, h):
                     continue
                 clean_and_save(raw, out_jpg, started, not app)
             except Exception:
