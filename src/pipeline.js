@@ -11,15 +11,23 @@ function titleFolder(dir) {
     return new java.io.File(dir).renameTo(new java.io.File(dest)) ? dest : dir;
   } catch (e) { log("Folder rename skipped: " + e); return dir; }
 }
+function renderStatusOf(dir) {
+  var p = dir + "/render.status";
+  return files.exists(p) ? String(files.read(p)).trim() : "";
+}
 function render() {
   var status = job + "/render.status", out = job + "/final.mp4";
-  if (!(files.exists(out) && files.exists(status) && files.read(status) === "OK")) {
-    if (files.exists(status) && files.read(status) !== "RUNNING") files.remove(status);
+  var curStatus = renderStatusOf(job);
+  if (!(files.exists(out) && curStatus === "OK")) {
+    if (curStatus !== "RUNNING" && typeof confirmFreeSpace === "function" && !confirmFreeSpace(1536 * 1024 * 1024, "Video render")) {
+      fail("Paused — free storage space and Resume.");
+    }
+    if (curStatus && curStatus !== "RUNNING") files.remove(status);
     invoke("python", [C.home + "/.newsreel/render.py", job]);
     var lastBeat = Date.now(), warned = false;
     waitFor(function() {
       if (!files.exists(status)) return false;
-      var s = files.read(status);
+      var s = renderStatusOf(job);
       if (s.indexOf("ERROR") === 0) fail(s);
       if (s === "RUNNING" && !warned && Date.now() - lastBeat > 240000) {
         toast("Render still running in Termux..."); warned = true;
@@ -52,7 +60,7 @@ function pipeline(resume, topic) {
     if(typeof topic==="string"){save(job+"/topic.txt",topic);save(job+"/article.txt",topic);}
   }
   resetProviderWindowSession();
-  if(files.exists(job+"/render.status")&&["RUNNING","OK"].indexOf(files.read(job+"/render.status"))>=0){render();return;}
+  if(["RUNNING","OK"].indexOf(renderStatusOf(job))>=0){render();return;}
   checkpoint();
   var sourcePath = job + "/article.txt", planPath = job + "/plan.json", tag = files.getName(job);
   if (!files.exists(sourcePath)) {
@@ -177,10 +185,19 @@ function textCard(scene, category, prefix) {
   try { bmp.compress(G.Bitmap.CompressFormat.PNG, 100, out); } finally { out.close(); bmp.recycle(); }
   files.write(prefix + ".card", "1");
 }
+function rebuildSceneSlots(p, slots, sceneIdx, fallbackSlot, tag) {
+  var targets = slots.filter(function(x) { return x.i === sceneIdx; });
+  if (!targets.length) targets = [fallbackSlot];
+  targets.forEach(function(t) {
+    checkpoint();
+    makeImage(p, t, tag, 1);
+    save(t.prefix + ".image.sig", slotSignature(p, t));
+  });
+}
 function previewImages(p,slots,tag){
   while(true){
     checkpoint();
-    var items=["Approve all scenes and render"].concat(slots.map(function(x){return {text:"Scene "+(x.i+1)+(x.panel?" · reference panel":" · normal")+(files.exists(x.prefix+".fallback")?" · "+(files.read(x.prefix+".fallback")==="local_card"?"Local fallback":"Symbolic illustration"):"")+" — "+p.scenes[x.i].line,thumbnail:sceneImagePath(x.prefix)};}));
+    var items=["Approve all scenes and render"].concat(slots.map(function(x){return {text:"Scene "+(x.i+1)+(x.panel?" · reference panel":" · normal")+(files.exists(x.prefix+".fallback")?" · "+(String(files.read(x.prefix+".fallback")).trim()==="local_card"?"Local fallback":"Symbolic illustration"):"")+" — "+p.scenes[x.i].line,thumbnail:sceneImagePath(x.prefix)};}));
     var c=sheet("Scene-wise review",items);if(c===0)return;if(c<0)pauseReference("Scene review cancelled");
     var slot=slots[c-1], i=slot.i, prefix=slot.prefix;
     var a=sheet("Scene "+(i+1),["View image","Play individual narration","Regenerate selected image (AI)","Replace from gallery","Edit visual prompt / search query","Edit narration line","Adjust generated image framing / original","Back"]);
@@ -192,7 +209,13 @@ function previewImages(p,slots,tag){
       if(picked){var img=images.read(picked);if(img){var temp=prefix+".replacement.png";images.save(img,temp,"png",100);img.recycle();if(new java.io.File(temp).length()>1000){clearImage(prefix);android.system.Os.rename(temp,prefix+".png");save(prefix+".image.sig",slotSignature(p,slot));}else{files.remove(temp);toast("Selected image too small");}}else toast("Invalid image");files.remove(dest);}
     }
     if(a===6)editGeneratedFrame(prefix);
-    if(a===4||a===5){if(editScene(p,i,a===5)){save(job+"/plan.json",JSON.stringify(p,null,2));if(a===5)pauseReference("Narration changed; resume to rebuild timings and affected assets");else{makeImage(p,slot,tag,1);save(prefix+".image.sig",slotSignature(p,slot));}}}
+    if(a===4||a===5){
+      if(editScene(p,i,a===5)){
+        save(job+"/plan.json",JSON.stringify(p,null,2));
+        if(a===5)pauseReference("Narration changed; resume to rebuild timings and affected assets");
+        else rebuildSceneSlots(p,slots,i,slot,tag);
+      }
+    }
   }
 }
 function voiceIdentity(c){return [c.engine,c.voice_speed,c.sarvam_model,c.sarvam_speaker,c.sarvam_pace,c.elevenlabs_voice,c.elevenlabs_model,c.edge_voice,c.edge_rate];}
@@ -202,8 +225,27 @@ function invalidateReferenceImages(){(files.listDir(job)||[]).forEach(function(n
 function slotSignature(p,slot){var ref=slot.panel?loadRefMeta():null;return JSON.stringify([p.scenes[slot.i],p.category,active.key,loadImgCfg().mode,slot.panel,ref?ref.source_hash:null,ref?ref.crop:null]);}
 function editScene(p,i,line){
   var s=p.scenes[i],base=sceneBase(i),changed=false;
-  if(line){var value=dialogs.rawInput("Hindi narration",s.line);if(value!==null&&/[\u0900-\u097f]/.test(value)&&value.length<=300&&value!==s.line){s.line=value.trim();clearVoice(base);changed=true;}}
-  else{var prompt=dialogs.rawInput("Visual prompt",s.visual);if(prompt!==null&&prompt.trim().length>=12&&prompt!==s.visual){s.visual=prompt.trim();changed=true;}var q=dialogs.rawInput("Web search query",s.search_query||"");if(q!==null&&q!==s.search_query){s.search_query=q.trim();changed=true;}}
+  if(line){
+    var value=dialogs.rawInput("Hindi narration",s.line);
+    if(value!==null){
+      var trimmedLine=String(value).trim();
+      if(trimmedLine!==s.line){
+        if(!/[\u0900-\u097f]/.test(trimmedLine)||trimmedLine.length>300)toast("Hindi (Devanagari) text needed, max 300 chars");
+        else{s.line=trimmedLine;clearVoice(base);changed=true;}
+      }
+    }
+  }else{
+    var prompt=dialogs.rawInput("Visual prompt",s.visual);
+    if(prompt!==null){
+      var trimmedPrompt=String(prompt).trim();
+      if(trimmedPrompt!==s.visual){
+        if(trimmedPrompt.length<12)toast("Visual prompt must be at least 12 characters");
+        else{s.visual=trimmedPrompt;changed=true;}
+      }
+    }
+    var q=dialogs.rawInput("Web search query",s.search_query||"");
+    if(q!==null&&String(q).trim()!==String(s.search_query||"")){s.search_query=String(q).trim();changed=true;}
+  }
   if(changed){clearImage(base);clearImage(base+"r");files.remove(job+"/timeline.json");files.remove(job+"/script_approved.json");files.remove(job+"/render.status");}
   return changed;
 }
@@ -233,7 +275,7 @@ function runJob(resume, topic) {
     } catch (e) {
       var safe=sanitizeLog(e);setBadge("PAUSED");log(safe); if(job)files.append(job+"/progress.log",safe+"\n");
       dialogs.alert("InfoReel paused",safe+"\n"+job);
-      if(job&&files.isDir(job)&&!files.exists(job+"/final.mp4")&&(!files.exists(job+"/render.status")||files.read(job+"/render.status")!=="RUNNING")){
+      if(job&&files.isDir(job)&&!files.exists(job+"/final.mp4")&&renderStatusOf(job)!=="RUNNING"){
         var stopChoice=sheet("Job safely stopped",["Keep pending / resume later","Cancel job (keep files)"]);
         if(stopChoice===1&&dialogs.confirm("Cancel this job?","Files are preserved; job is removed from pending queue.")){
           save(job+"/discarded","1");storages.create("newsreel-v1").remove("pending");

@@ -56,14 +56,11 @@ function setBadge(txt) {
   else if (/TIMELINE|TIMING|ANCHOR|LAYOUT/i.test(upper)) { st = "time"; label = "TIMING"; }
   else if (/READ|ARTICLE|OCR|SOURCE/i.test(upper)) { st = "read"; label = upper.indexOf("READ") === 0 ? upper : "READING"; }
   else if (/FIND.*REF|REFERENCE|CANDIDATE|PREVIEW/i.test(upper)) { st = "ref"; label = /PREVIEW/i.test(upper) ? "PREVIEW" : "FIND REF"; }
-  else if (/DOWNLOAD|YT-?DLP|FETCH/i.test(upper)) { st = "dl"; label = "DOWNLOAD"; }
   else if (/SCRIPT|PLAN|LLM|GPT|GEMINI/i.test(upper) && !/TIMELINE|TIME|IMG|IMAGE|VISUAL|CARD|VOICE|TTS/i.test(upper)) { st = "plan"; label = /SCRIPT/i.test(upper) ? "SCRIPT" : "PLAN"; }
   else if (/TTS|VOX|VOICE|VOICEOVER|SARVAM|ELEVEN/i.test(upper)) { st = "tts"; label = upper.match(/VO[A-Z]*\s*\d/i) ? upper.slice(0, 12) : "VOICE"; }
-  else if (/TIMELINE|TIMING|ANCHOR|LAYOUT/i.test(upper)) { st = "time"; label = "TIMING"; }
   else if (/IMG|IMAGE|WEB|VISUAL|CARD/i.test(upper)) { st = "img"; label = /WEB/i.test(upper) ? "WEB IMG" : "IMAGES"; }
   else if (/RENDER|MP4|FFMPEG|ENCODE/i.test(upper)) { st = "mp4"; label = "RENDER"; }
   else if (/DONE|COMPLETE|READY|FINAL/i.test(upper)) { st = "done"; label = "DONE"; }
-  else if (/PAUSE|PAUSED|WAIT/i.test(upper)) { st = "pause"; label = "PAUSED"; }
   else if (/ERROR|FAIL|RETRY/i.test(upper)) { st = "error"; label = /RETRY/i.test(upper) ? "RETRY" : "ERROR"; }
   else { st = "plan"; label = label || "…"; }
   stylePill(st, label);

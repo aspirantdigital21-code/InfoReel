@@ -79,18 +79,21 @@ function detectReferenceCandidates() {
       (pl.links || []).forEach(function(u) { if (u) add(u, "inshorts_publisher"); });
     }
   } catch (e) {}
-  // Inshorts / news publisher original link from on-screen nodes
+  // Inshorts / news publisher original link from on-screen nodes (skip unrelated apps/overlays)
   try {
     var pkg = currentPackage();
-    var nodes = collection(packageName(pkg).visibleToUser(true));
-    nodes.forEach(function(n) {
-      var t = String(n.text() || n.desc() || "").trim();
-      if (isHttpUrl(t)) add(t, "screen");
-      try {
-        var href = n.attr ? String(n.attr("href") || "") : "";
-        if (isHttpUrl(href)) add(href, "href");
-      } catch (e2) {}
-    });
+    var ownPkg = (typeof context !== "undefined" && context.getPackageName) ? context.getPackageName() : "";
+    if (pkg && pkg !== ownPkg && !/chatgpt|apps\.bard|launcher|systemui|termux/i.test(pkg)) {
+      var nodes = collection(packageName(pkg).visibleToUser(true));
+      nodes.forEach(function(n) {
+        var t = String(n.text() || n.desc() || "").trim();
+        if (isHttpUrl(t)) add(t, "screen");
+        try {
+          var href = n.attr ? String(n.attr("href") || "") : "";
+          if (isHttpUrl(href)) add(href, "href");
+        } catch (e2) {}
+      });
+    }
   } catch (e) {}
   // Relevance: prefer direct video and publisher pages over random links
   found.sort(function(a, b) {
@@ -280,14 +283,19 @@ function applyNarrationReferenceTiming(plan) {
     opts=opts.concat(["Choose another narration line","Trim clip to available frames","Approve adjusted placement (end-align)","Manual start","Explicitly skip reference"]);
     var c=sheet(title,opts);
     if(c<0)pauseReference("Timing not approved");
-    if(c===0&&valid){ref.reel_start=start/25;ref.timing_mode=manual?"manual":"narration";ref.narration_scene=idx>=0?idx+1:null;ref.narration_line=idx>=0?plan.scenes[idx].line:"";ref.timing_signature=signature;save(job+"/reference.json",JSON.stringify(ref,null,2));return;}
+    if(c===0){
+      if(!valid){toast("Choose one of the correction options below");continue;}
+      ref.reel_start=start/25;ref.timing_mode=manual?"manual":"narration";ref.narration_scene=idx>=0?idx+1:null;ref.narration_line=idx>=0?plan.scenes[idx].line:"";ref.timing_signature=signature;save(job+"/reference.json",JSON.stringify(ref,null,2));return;
+    }
     if(c===1){var picked=sheet("Choose narration anchor",plan.scenes.map(function(s,i){return (t.scenes[i].start)+"s · "+s.line;}));if(picked>=0){idx=picked;start=frame(t.scenes[idx].start);manual=false;}}
     if(c===2){
       var available=total-(start===null?0:start);
       if(available<1){toast("Choose an earlier anchor first");continue;}
       var cfg=ref.approved_config||readJson(job+"/ref_cfg.json",null);
       if(!cfg){pauseReference("Missing approved trim configuration");}
-      cfg.end_time=Math.min(cfg.end_time,cfg.start_time+Math.min(available,len)/25);cfg.reel_start=start===null?0:start/25;
+      var startSec=Number(cfg.start_time||0);
+      var curEnd=(cfg.end_time!=null&&isFinite(Number(cfg.end_time)))?Number(cfg.end_time):(startSec+len/25);
+      cfg.end_time=Math.min(curEnd,startSec+Math.min(available,len)/25);cfg.reel_start=start===null?0:start/25;
       ref.approved=false;save(job+"/reference.json",JSON.stringify(ref));invalidateReferenceImages();
       var result=previewReference(cfg);
       if(result==="replace"){handleReferenceFlow();return applyNarrationReferenceTiming(plan);}

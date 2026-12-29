@@ -1,6 +1,6 @@
 // InfoReel native provider window controller. No root or Shizuku required for the
 // accessibility path. All launches are verified from Android's window bounds.
-var FLOAT_CONTROLLER_VERSION="4.7-floating-patch-2";
+var FLOAT_CONTROLLER_VERSION="4.8-floating-controller";
 var windowSession={owner:"",fallback:false,missingAt:0,recoveries:0,openedByUs:false};
 
 function getProviderWindowMode(){
@@ -150,8 +150,9 @@ function providerFrameSafe(){
 }
 function providerRelativeClick(rx,ry){var r=providerRect();return r?providerClick(r.left+rectWidth(r)*rx,r.top+rectHeight(r)*ry):false;}
 function providerBack(){
-  var w=providerWindow();
-  if(isProviderPkg(currentPackage())||w&&w.focused){back();return true;}
+  var all=interactiveWindows(),w=selectProviderWindow(all,active.pkgs,device.width,device.height);
+  var focusedOwn=w&&providerWindowsForActions(all,w).some(function(a){return a.focused;});
+  if(isProviderPkg(currentPackage())||focusedOwn){back();return true;}
   return false; // Never send global Back to the user's other app.
 }
 function providerBoundsMatch(r,a,minWidth,minHeight){

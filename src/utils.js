@@ -69,7 +69,20 @@ function sceneAudioPath(prefix) {
   if (files.exists(prefix + ".wav")) return prefix + ".wav";
   return null;
 }
-
+function freeStorageBytes() {
+  try {
+    if (typeof java === "undefined" || !C || !C.root) return -1;
+    var f = new java.io.File(C.root);
+    return Number(f.getUsableSpace());
+  } catch (e) { return -1; }
+}
+function confirmFreeSpace(minBytes, actionLabel) {
+  var free = freeStorageBytes();
+  if (free < 0 || free >= minBytes) return true;
+  var mb = Math.round(free / (1024 * 1024));
+  var needMb = Math.round(minBytes / (1024 * 1024));
+  return dialogs.confirm("Low storage (" + mb + " MB free)", (actionLabel || "This step") + " recommends at least " + needMb + " MB free. Continue anyway?");
+}
 
 function readJson(p, def){try{if(p&&files.exists(p))return JSON.parse(files.read(p));}catch(e){}return def;}
 var pauseRequested=false;
