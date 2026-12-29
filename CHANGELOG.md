@@ -1,5 +1,13 @@
 # InfoReel 4.8 Final — cumulative release
 
+## 4.8.1: Stability fixes & CI verification
+- **Scene editing (`src/pipeline.js`):** Editing a visual prompt or search query on a dual-slot scene (`sXX` + `sXXr`) now regenerates both slots instead of wiping the sibling image; added toast feedback for invalid narration (non-Devanagari) or too-short visual prompts, `.trim()` on `render.status`, and low-storage warnings before render/backup.
+- **Atomic OCR & compact downloads (`src/capture.js`, `src/source.js`, `termux/studio.py`):** Added `studio.py --ocr` atomic status-file completion for menu, screen, and photo OCR; fixed hyphenated/extended download menu labels (`full-size`, `original`, `to device`, `to gallery`), centered OCR menu taps across the full phrase, dismissed open same-provider popup windows before fallback, moved Gemini framing hint before the receipt instruction, and allowed `analyzePhotoProvider()` to read scrolled/hidden provider nodes.
+- **TTS, download & search hardening (`termux/tts.py`, `termux/ref_video.py`, `termux/imgsearch.py`):** Prevented stale `.words.json` on Edge CLI fallback and empty audio, sanitized `.tts.err` and status logs, handled non-MP4 `yt-dlp` container extensions with `--merge-output-format mp4` and cleanup, preserved `end_time: 0` cleanly, pruned >7-day image search cache files, and exempted App Store screenshots from aspect filtering.
+- **Termux diagnostics & cleanup (`termux/install.sh`, `termux/studio.py`, `src/menu.js`, `src/reference.js`, `src/ui.js`):** Installed `fontconfig-utils` (resolving missing `fc-list`/`fc-match`/`fc-cache`), checked exact `Noto Sans Devanagari`, `tesseract`, OCR models, and `edge-tts` in Diagnostics, expanded `cleanOldTempFiles()` for `ref_raw_*`, `originals/`, and helper artifacts on completed reels, added confirmed cleanup for old/discarded unfinished folders, guarded `end_time: null` and overflow option 0 in reference timing, restricted on-screen URL scraping to non-launcher/non-provider apps, and removed duplicate `setBadge()` branches.
+- **Minimal `termux/render.py` fixes (no rewrite):** Cached offline icon download failure with 4s timeout and atomic write, moved `brand_pill()` top offset from `56` to `76` (below `TOP_SAFE_ZONE = 70`), and added the missing space between `article.txt` and `facts` in `checked_stats()`.
+- **Tests:** Added `tests/test_stability_fixes.py`, `tests/test_stability_fixes.js`, and updated `tests/test_floating.js`.
+
 ## 4.8: Both floating patches integrated
 - Automatic native floating launch/reuse for the selected Gemini or ChatGPT app.
 - Per-job Provider window: Automatic native floating or Normal/full screen.
