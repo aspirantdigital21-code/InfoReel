@@ -6,7 +6,7 @@ const srcDir = path.join(root, "src");
 function load(names, extra = {}) {
   const data = new Map(), toasts = [], calls = [];
   const ctx = Object.assign({
-    data, toasts, calls, job: "/job", PANEL: null,
+    data, toasts, calls, job: "/job", PANEL: null, started: Date.now(),
     C: { root: "/root", home: "/termux" },
     VOICE_CFG: "/root/assets/voice.json",
     IMG_CFG: "/root/assets/image_mode.json",
