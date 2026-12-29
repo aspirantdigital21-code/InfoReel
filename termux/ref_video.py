@@ -155,7 +155,9 @@ def process(job, cfg):
     src = Path(cfg["input"])
     info = ffprobe_info(src)
     start = max(0.0, float(cfg.get("start_time", 0)))
-    end = min(info["duration"], float(cfg.get("end_time") or start + MAX_REF_DURATION), start + MAX_REF_DURATION)
+    raw_end = cfg.get("end_time")
+    end_val = float(raw_end) if raw_end is not None else start + MAX_REF_DURATION
+    end = min(info["duration"], end_val, start + MAX_REF_DURATION)
     if end - start < 1 / FPS - 1e-6:
         raise ValueError("Clip must contain at least one output frame")
     x, y, w, h = [float(v) / 100 for v in cfg.get("crop") or (0, 0, 100, 100)]
@@ -241,13 +243,16 @@ Dialogue: 0,0:00:00.00,0:00:30.00,S,{{\\pos(540,{cap['y'] + cap['height'] // 2})
 
 
 def download_reference(job, cfg):
-    """Download authorized/public video URL to job/ref_raw.mp4. Never bypass DRM/private."""
+    """Download authorized/public video URL to job/ref_raw_<hash>.<ext>. Never bypass DRM/private."""
     url = str(cfg.get("url") or "").strip()
     if not url.startswith("http"):
         raise ValueError("URL required")
-    dest = job / ("ref_raw_" + hashlib.sha256(url.encode()).hexdigest()[:12] + ".mp4")
-    tmp = dest.with_suffix(".download.mp4")
-    tmp.unlink(missing_ok=True)
+    stem = "ref_raw_" + hashlib.sha256(url.encode()).hexdigest()[:12]
+    tmp_prefix = stem + ".download."
+    dest = job / (stem + ".mp4")
+    tmp = job / (tmp_prefix + "mp4")
+    for old in job.glob(tmp_prefix + "*"):
+        old.unlink(missing_ok=True)
     # Block obvious private/DRM patterns
     blocked = ("drm", "widevine", "fairplay", "login", "subscribe", "paywall")
     low = url.lower()
@@ -262,50 +267,65 @@ def download_reference(job, cfg):
             break
         except Exception:
             continue
-    if ytdlp:
-        cmd = [
-            ytdlp, "--no-playlist", "-f", "mp4/best[ext=mp4]/best",
-            "--max-filesize", "120M", "--no-overwrites", "-o", str(tmp), "--", url,
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-        if proc.returncode != 0 or not tmp.exists():
-            err = (proc.stderr or proc.stdout or "download failed")[-400:]
-            if any(b in err.lower() for b in blocked) or "private" in err.lower() or "sign in" in err.lower():
-                raise ValueError("Private/DRM/restricted source — not downloaded: " + err[:200])
-            raise ValueError("Unsupported or failed download: " + err[:200])
-    else:
-        # yt-dlp missing: only direct video file URLs
-        if not re.search(r"\.(mp4|webm|mov)(\?|$)", url, re.I):
-            raise ValueError(
-                "yt-dlp unavailable — only direct video URLs (.mp4/.webm/.mov) supported. "
-                "Run install.sh to install yt-dlp, or use a direct file URL / local path."
+    actual_tmp = None
+    try:
+        if ytdlp:
+            tmp_tmpl = str(job / (tmp_prefix + "%(ext)s"))
+            cmd = [
+                ytdlp, "--no-playlist", "-f", "mp4/best[ext=mp4]/best",
+                "--merge-output-format", "mp4",
+                "--max-filesize", "120M", "--no-overwrites", "-o", tmp_tmpl, "--", url,
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+            candidates = sorted(
+                p for p in job.glob(tmp_prefix + "*")
+                if p.is_file() and p.suffix.lower() not in (".part", ".ytdl", ".tmp", ".aria2")
             )
-        import urllib.request
-        req = urllib.request.Request(url, headers={"User-Agent": "InfoReel/4.4"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if "video" not in ctype and "octet" not in ctype and not url.lower().endswith((".mp4", ".webm", ".mov")):
-                raise ValueError(f"Not a direct video URL (Content-Type={ctype})")
-            with tmp.open("wb") as out_file:
-                size = 0
-                while True:
-                    data = resp.read(1024*1024)
-                    if not data: break
-                    size += len(data)
-                    if size > 120*1024*1024: raise ValueError("Video exceeds 120 MB limit")
-                    out_file.write(data)
-    if not tmp.exists() or tmp.stat().st_size < 1000:
-        raise ValueError("Downloaded file empty or too small")
-    info = ffprobe_info(tmp)
-    tmp.replace(dest)
-    return {
-        "status": "OK",
-        "local_path": str(dest),
-        "source_url": url,
-        "width": info["width"],
-        "height": info["height"],
-        "duration": info["duration"],
-    }
+            actual_tmp = candidates[0] if candidates else None
+            if proc.returncode != 0 or not actual_tmp:
+                err = (proc.stderr or proc.stdout or "download failed")[-400:]
+                if any(b in err.lower() for b in blocked) or "private" in err.lower() or "sign in" in err.lower():
+                    raise ValueError("Private/DRM/restricted source — not downloaded: " + err[:200])
+                raise ValueError("Unsupported or failed download: " + err[:200])
+        else:
+            # yt-dlp missing: only direct video file URLs
+            if not re.search(r"\.(mp4|webm|mov)(\?|$)", url, re.I):
+                raise ValueError(
+                    "yt-dlp unavailable — only direct video URLs (.mp4/.webm/.mov) supported. "
+                    "Run install.sh to install yt-dlp, or use a direct file URL / local path."
+                )
+            import urllib.request
+            req = urllib.request.Request(url, headers={"User-Agent": "InfoReel/4.8"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "video" not in ctype and "octet" not in ctype and not url.lower().endswith((".mp4", ".webm", ".mov")):
+                    raise ValueError(f"Not a direct video URL (Content-Type={ctype})")
+                with tmp.open("wb") as out_file:
+                    size = 0
+                    while True:
+                        data = resp.read(1024*1024)
+                        if not data: break
+                        size += len(data)
+                        if size > 120*1024*1024: raise ValueError("Video exceeds 120 MB limit")
+                        out_file.write(data)
+            actual_tmp = tmp
+        if not actual_tmp.exists() or actual_tmp.stat().st_size < 1000:
+            raise ValueError("Downloaded file empty or too small")
+        info = ffprobe_info(actual_tmp)
+        ext = actual_tmp.suffix.lower()
+        final_dest = job / (stem + (ext if ext in (".mp4", ".webm", ".mkv", ".mov") else ".mp4"))
+        actual_tmp.replace(final_dest)
+        return {
+            "status": "OK",
+            "local_path": str(final_dest),
+            "source_url": url,
+            "width": info["width"],
+            "height": info["height"],
+            "duration": info["duration"],
+        }
+    finally:
+        for leftover in job.glob(tmp_prefix + "*"):
+            leftover.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

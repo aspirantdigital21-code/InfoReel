@@ -10,7 +10,7 @@ fi
 
 echo "[2/7] Updating & installing Termux packages..."
 pkg update -y || true
-pkg install -y python ffmpeg tesseract curl fontconfig
+pkg install -y python ffmpeg tesseract curl fontconfig fontconfig-utils
 
 echo "[3/7] Installing Edge TTS + yt-dlp (public video downloader)..."
 python -m pip install --upgrade pip >/dev/null 2>&1 || true
@@ -64,6 +64,12 @@ A=/sdcard/Movies/NewsReel/assets; mkdir -p "$A"
 [ -f "$A/sfx_alert.mp3" ] || ffmpeg -nostdin -v error -y -f lavfi -i "aevalsrc=sin(2*PI*(700*t+90*sin(2*PI*2*t))):d=1.2" -af "afade=t=out:st=0.8:d=0.4" "$A/sfx_alert.mp3" || true
 [ -f "$A/sfx_cash.mp3" ] || ffmpeg -nostdin -v error -y -f lavfi -i "aevalsrc=(sin(2*PI*1900*t)+sin(2*PI*2500*t))*0.4*exp(-6*t):d=0.8" "$A/sfx_cash.mp3" || true
 if command -v fc-cache >/dev/null 2>&1; then fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true; fi
+if command -v fc-match >/dev/null 2>&1; then
+  echo "Font match (hi): $(fc-match 'Noto Sans Devanagari' 2>/dev/null || echo unavailable)"
+  echo "Font match (en): $(fc-match 'DejaVu Sans' 2>/dev/null || echo unavailable)"
+else
+  echo "WARN: fc-match missing — install fontconfig-utils"
+fi
 
 echo "[6/7] Installing InfoReel renderer, voice, fetch & reference helpers..."
 cp -f render.py "$HOME/.newsreel/render.py"
